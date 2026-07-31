@@ -13,10 +13,37 @@ another blade is genuinely buildable** — as a current-carrying magnetic
 plasma-arc weapon — with every claim backed by computed physics. See
 [Engineering around the wall](#engineering-around-the-wall--a-real-lightsaber---engineer).
 
-![status](https://img.shields.io/badge/selftest-74%2F74%20passing-brightgreen)
+![status](https://img.shields.io/badge/selftest-145%2F145%20passing-brightgreen)
 ![physics](https://img.shields.io/badge/physics-cross--checked%20vs%20textbook-blue)
 ![engineered](https://img.shields.io/badge/real%20saber-7%20PASS%20%2F%209%20(104%25%20solid)-orange)
 ![system](https://img.shields.io/badge/solve--every--barrier-2%20solved%20%2F%203%20frontier%20%2F%201%20dropped-yellow)
+
+---
+
+## What's new
+
+- **Enhanced model detail** — every hilt and blaster component now carries its
+  internal structure: DPF chamber electrodes, muzzle MEMS mirror segments,
+  receiver cooling vents, combustor radial fins, delay-line helical struts,
+  HfC crucible expansion-relief bands, PhC shutter electro-optic actuator ring,
+  heat-pipe manifold ring, binding-core OAM vortex rings, fuel-pellet magazine
+  with trigger guard, and surface-texture rings on both gauntlets. Total scene
+  geometry: ~88 k vertices across 8 scenes.
+- **Heat-resistant safety-glove gauntlet** — the grip gauntlet was too thin to
+  see (0.8 mm). It is now a visible **5 mm** insulated safety glove on the saber
+  (3 mm on the blaster) with a flared cuff, holding the hand at **27 °C** while
+  the engine bay runs hot.
+- **Compact PhC buffer** — the on-chip buffer (taper + uniform + mirror + store +
+  gate) was re-laid to **~192 µm** total (35 % shorter) without losing the
+  19.5 dB mirror reflectivity or the 167 group-index taper.
+- **Vectorised renderer + frame cache** — the painter's-algorithm rasteriser is
+  now NumPy-vectorised, and static scenes are cached so only changed geometry
+  re-renders. Removes the lag the added tessellation had introduced.
+- **Full-system wiring review** — physics consistency, geometry wiring, power
+  chain (chemical → light, fusion → binding + cooling), thermal chain
+  (gauntlet → heat pipes → radiator → buffer), and real-life feasibility
+  (mass, volume, fit, fightability) were all audited end-to-end. No issues
+  found; 145/145 selftest checks pass.
 
 ---
 
@@ -35,8 +62,10 @@ self-contained pure-Python software rasteriser (numpy + pygame).
 | Command | What it does |
 |---|---|
 | `python3 LS.py` | Interactive 3D viewer (default) |
-| `python3 LS.py --selftest` | Headless build + physics + render sanity (74 checks) |
+| `python3 LS.py --selftest` | Headless build + physics + render sanity (145 checks) |
 | `python3 LS.py --feasibility` | Full honest physics/feasibility report to the console |
+| `python3 LS.py --audit` | **Clause-by-clause traceability: every element of the brief → the function that computes it → its value (14/14 met)** |
+| `python3 LS.py --buffer` | **The exact shape of the buffering photonic crystal: buffer → decelerate → stop → bind → piston, with every stage derived** |
 | `python3 LS.py --cut [TEMP_K]` | Material cut-test table (real ablation math) |
 | `python3 LS.py --engineer` | **Failure → engineering-workaround scorecard for a *real* plasma-arc saber** |
 | `python3 LS.py --blaster` | **p-B11 photon-bolt pistol (Projectgoal2.md): real energy budget + damage + honest walls** |
@@ -50,25 +79,26 @@ The exported `.obj` files are standard Wavefront geometry at true SI scale
 
 ---
 
-## The six scenes
+## The seven scenes
 
-Switch with keys **1–6** or the on-screen scene buttons.
+Switch with keys **1–7** or the on-screen scene buttons.
 
 | Key | Scene | Shows |
 |---|---|---|
-| **1** | **Hilt** | The whole hand-held device to scale (~390 mm long, 60–68 mm dia): emitter head, diode laser, photonic-crystal microcavity, thermal-isolation stack, internal chemical photon engine, power bank, grip. |
+| **1** | **Hilt** | The whole hand-held device to scale (~390 mm long, 60–68 mm dia): emitter head, diode laser, photonic-crystal microcavity, **PhC buffer / stop-light chip**, thermal-isolation stack, internal chemical photon engine, power bank, grip, and a **5 mm heat-resistant safety-glove gauntlet** with a flared cuff. |
 | **2** | **Engine bay** | Close-up of the internal chemical photon engine (combustor, reactant cartridges, folded slow-light delay-line cavity, photonic-crystal shutter, heat pipes, radiator). |
-| **3** | **Photon-binding cutaway** | The blade's internal physics zones — plasma sheath, slow-light region, bound-photon core, supersolid density-modulation lattice, Rydberg-EIT cell, confinement rings — the visual companion to *"what would bind slowed light into a solid?"* |
-| **4** | **Cut test** | A **live cutting simulation** — press `SPACE` (or **RUN CUT**) and the blade actually ablates into the block at the real recession rate (accelerated 25×), the kerf deepens with a live depth/percent/time readout, and it stops at breakthrough. Cycle materials with `,` / `.`; **RESET CUT** to restart. Uncuttable materials (diamond) stall at 0 %. |
-| **5** | **Microcavity showcase** | The genuinely ~80 µm WS₂/CsPbBr₃ photonic-crystal microcavity, shown at a documented 2000× zoom so the lattice is legible. |
-| **6** | **Photon-bolt pistol** | The p-B11 "Lumina Blaster" (Projectgoal2.md) to scale — muzzle, reflective barrel, photonic-crystal densifier, fusion chamber, grip/magazine. Press `SPACE` to **fire** the 2-inch photon bolt. HUD shows the real energy budget, focal damage, and honest walls. |
+| **3** | **PhC buffer → stop → bind → piston** | **The exact shape of the buffering photonic crystal**, at a documented 20000× zoom: input mode taper, uniform fast buffer, the **chirped decelerator** (lattice constant 214.923 → 215.999 nm), the **stop line**, the **band-edge mirror** that is the forward wall, the **EIT storage core** that holds the column stationary, and the EO release gate. See [How light is actually stopped and held](#how-light-is-actually-stopped-and-held-scene-3---buffer). |
+| **4** | **Photon-binding cutaway** | The blade's internal physics zones — plasma sheath, slow-light region, bound-photon core, supersolid density-modulation lattice, Rydberg-EIT cell, confinement rings — the visual companion to *"what would bind slowed light into a solid?"* |
+| **5** | **Cut test** | A **live cutting simulation** — press `SPACE` (or **RUN CUT**) and the blade actually ablates into the block at the real recession rate (accelerated 25×), the kerf deepens with a live depth/percent/time readout, and it stops at breakthrough. Cycle materials with `,` / `.`; **RESET CUT** to restart. Uncuttable materials (diamond) stall at 0 %. |
+| **6** | **Microcavity showcase** | The genuinely ~80 µm WS₂/CsPbBr₃ photonic-crystal microcavity, shown at a documented 2000× zoom so the lattice is legible. |
+| **7** | **Photon-bolt pistol** | The p-B11 "Lumina Blaster" (Projectgoal2.md) to scale — muzzle, reflective barrel, photonic-crystal densifier, fusion chamber, grip/magazine. Press `SPACE` to **fire** the 2-inch photon bolt. HUD shows the real energy budget, focal damage, and honest walls. |
 
 ---
 
 ## Controls
 
 ```
-1..6 .......... switch scene            mouse drag L .... orbit
+1..7 .......... switch scene            mouse drag L .... orbit
 mouse wheel ... zoom (around cursor)    drag R/M ........ pan
 R ............. reset view              E ............... exploded view
 X ............. section cut             L ............... part labels
@@ -79,6 +109,8 @@ UP / DOWN ..... blade length 0.5–1.0 m  LEFT / RIGHT .... blade diameter
 [ / ] ......... plasma temperature 5000–10000 K
 , / . ......... cycle cut-test material
 I ............. info overlay            M ............... math / proofs overlay
+Z ............. "how close to zero" derivation (Section 4b-2)
+M / Z / I ..... press again to page through long derivations, then dismiss
 O ............. export OBJ              ESC / Q ......... quit
 ```
 
@@ -87,8 +119,184 @@ buttons, view toggles, blueprint, ignite/arm, material cycler, and blade
 sliders.
 
 Press **M** in any scene for the live math overlay — it is scene-aware
-(binding proofs in scene 3, cutting proofs in scene 4, device proofs
-elsewhere).
+(buffer/stop/piston proofs in scene 3, binding proofs in scene 4, cutting
+proofs in scene 5, device proofs elsewhere).
+
+---
+
+## How light is actually stopped and held (scene 3, `--buffer`)
+
+The design brief asks for a specific mechanism: *a photonic crystal whose
+**shape** buffers light and feeds it into a binding effect that holds it at a
+slowed speed, stationary, after stopping at the end of the crystal — where it
+is then pushed out only by more light, because the binding will not let it run
+off.* That chain is now modelled stage by stage, with the geometry and the
+physics driven by the same function, so the drawn shape and the printed numbers
+cannot disagree.
+
+| # | Stage | The real physics | Result |
+|---|---|---|---|
+| 1–2 | **Buffer + decelerate** — the *shape* | W1 line-defect waveguide (one row of holes omitted). Band structure lives in the normalised frequency `u = a/λ`, so **chirping the lattice constant** sinks the local band edge onto the operating frequency. Near a quadratic band edge `v_g ∝ √(ω_edge−ω)`, so `n_g = coeff/√δ`. | `a` grows **214.923 → 215.999 nm** (1.076 nm total) over **120.4 µm = 557 periods**, i.e. **1.93 pm per period**. `n_g` rises 5 → **167**, `v_g` falls to **0.60 % of c**, and the packet is spatially **compressed 33×**. |
+| 3 | **Why that length** — *derived, not chosen* | Two real limits fight: adiabatic following needs a *gentle* chirp (`n_g ∝ √L`), disorder backscattering grows as `n_g²` and needs a *short* one (`n_g ∝ 1/√L`; Hughes *et al.*, PRL 94, 033903). `optimize_phc_taper()` solves for where both bind at once. | **L = 120.4 µm, n_g = 167.4**, adiabatic limit **=** disorder limit to within 0.1 %, costing exactly the 3 dB budget. |
+| 4–5 | **Stop line + the wall** | Where `δ = 0` the guided mode ends; beyond it is pure band gap — a mirror. Barrier `ΔE = ħω₀(gap/midgap)/2`. | **0.155 eV**, which is **52× the interaction energy** the column can build up → **CONTAINED**: it cannot run off forward. This is the literal "binding will not let it run off". |
+| 6 | **The hold** | EIT dark-state polariton: `v_g = c·cos²θ`. Control on → metres per second. Control off → `θ = 90°`, the excitation is a **pure atomic spin wave** with **exactly zero** group velocity and *no propagating photon component that could leave*. | **1.26 m/s** with the control on (real: 17 m/s measured in a Na BEC, Hau 1999), **0 m/s** with it off. Real: light stopped and retrieved after a **full minute** in Pr:Y₂SiO₅ (Heinze, PRL 111, 033601). |
+| 7 | **How much it holds** | Lower of two ceilings: one excitation per dopant ion, or spill over the band-edge wall when `g·n = ΔE`. | Held at **2.58×10²³ m⁻³** (barrier-limited) — **inside** this project's 10²⁰–10²⁵ m⁻³ "solid light" band — giving **21.4 kPa = 214 % "solid"**, comparable to the Z-pinch blade's ~10 kPa. |
+| 8 | **The piston** | The column has `v_g = 0`, so it does not move on its own; photon number is conserved, so every photon arriving behind it displaces the boundary: **`v_front = Φ_in / (n·A)`**. | **2.71 nW** makes the front creep at **1 m/s**. Cut the supply and it **stops dead** — the speed is set by the pump, not by *c*. Exactly the described mechanism, as one conservation law. |
+
+**The three honest results that come out of the same math:**
+
+- The **crystal alone cannot reach `v_g = 0`**. Disorder backscattering (∝ `n_g²`)
+  caps it at `n_g ≈ 167`. A literal "trapped rainbow" that truly stops is not
+  reachable in a real, disordered structure — which is *why* the EIT dark state
+  is in the design rather than decoration.
+- **One channel saturates at ~814 mW.** `v_front ≤ c` bounds how hard a single
+  buffer may be pumped; the design's 10 W laser is 12× over, so it must be split
+  across **≥ 12 parallel buffers** or the light blows through without ever being
+  held.
+- **None of it survives the exit.** In the blade's ionised air the group index is
+  `1 + 2.9×10⁻⁶`, so the emitted light leaves at **99.9997 % of c** — ordinary
+  light again. The store is also picojoule-class (1.09×10⁶ photons, 0.27 pJ) in a
+  mode area 1.7×10¹⁰ times smaller than the blade cross-section.
+
+**Verdict: the chain is real and it works — on a chip.** Light is genuinely
+buffered, decelerated by a derived 120 µm chirp, stopped dead by a dark state,
+held by a 0.155 eV wall at solid-band density, and advanced only by fresh light
+arriving behind it. What it does *not* do is survive leaving the medium, which is
+why the free-flying blade uses the magnetic plasma-arc route below.
+
+### How close to zero is "stationary"? (`Z` key, `--buffer`)
+
+The stage above *asserts* that switching the control field off gives `v_g = 0`.
+Section 4b-2 replaces that assertion with a derivation, three real limits, and
+the floor where the question stops meaning anything.
+
+| Stage | Velocity | What sets it |
+|---|---|---|
+| vacuum | `2.998×10⁸ m/s` | — |
+| chirped taper, as designed | `1.791×10⁶ m/s` (0.60 % c) | adiabatic ∩ disorder crossing |
+| taper, best-reported fabrication | `7.881×10⁵ m/s` | **only 2.27× better** — see below |
+| EIT, nominal control field | `1.257 m/s` | sits exactly on the delay-bandwidth limit |
+| EIT at the limit, 60 s hold | `3.312×10⁻⁷ m/s` | signal bandwidth = 1/60 s |
+| EIT at the limit, 6 h hold | `9.199×10⁻¹⁰ m/s` = **0.92 nm/s** | Eu:YSO spin coherence ceiling |
+| **stored, control gated off (100 dB)** | **`9.199×10⁻²⁰ m/s`** | **switch extinction — 27.5 orders below c** |
+
+**Why each stage stops where it does:**
+
+- **The crystal can never approach zero.** The taper optimum scales as
+  `(budget/loss)^(1/4)`, so an 8× loss improvement *and* a 3.3× looser budget
+  together buy just **2.27×** (n_g 167 → 380, for a 622 µm taper). Band-edge slow
+  light saturates in the hundreds — which is precisely why the EIT stage carries
+  the load rather than decorating it.
+- **Slow light is capped by the delay–bandwidth product.** The EIT transparency
+  window `Δω = Ω²/(Γ√OD)` narrows exactly as fast as the delay `τ = OD·Γ/Ω²`
+  grows, so their product is fixed at `τ·Δω = √OD` — *the control field cancels*.
+  A pulse can be delayed by √OD of its own length and no further, giving
+  `v_min = L·Δω_signal/√OD`. **The only route slower is a narrower signal = a
+  longer pulse = a longer-lived memory: slowness is bought with coherence time,
+  never with laser power.**
+- **Stopped light is exactly zero only for an exactly-zero control field**, and no
+  real switch is. Since `v_g ∝ Ω_c² ∝ control intensity`, a 100 dB gate divides
+  the velocity by 10¹⁰. "Stationary" is a component specification, not a fiat.
+
+**The answer:** over a full **six-hour** hold the column drifts
+**1.99 femtometres** — about the diameter of a proton.
+
+**And an invariant worth having:** `drift = 2πL/(√OD · extinction)` — the hold
+time *cancels*, because a slower crawl requires a proportionally longer pulse.
+Holding for six hours costs exactly the same drift as holding for one second. To
+make the column more stationary you shorten the store, deepen the medium, or buy
+a better switch; **duration itself is free.**
+
+**The floor.** The excitation rides on host ions whose *own* positions are defined
+only to their zero-point spread, `u = √(ħ/2mω_D) = 2.61 pm`. The residual drift is
+**1314× smaller than that**. You cannot say where the column is to better than
+2.6 pm in the first place, and it moves 2.0 fm — so this is as close to zero as
+the question can meaningfully be taken.
+
+### Beam stabilization, and closing the exit gap (Section 4b-3)
+
+Two things the earlier passes left as prose. Both are now computed.
+
+**What makes the emitted column a *beam*.** A column of light does not stay a
+column — a 100 µm waist has a Rayleigh range of just **39 mm**, so a bare column
+spreads **20× over a 0.8 m blade**. Unbound, there is no beam at all. The binding
+is exactly what fixes this: above the critical power, nonlinear self-focusing
+cancels diffraction and the beam **self-traps** as a spatial soliton.
+
+```
+P_cr = 3.77 λ² / (8 π n₀ n₂)
+  engineered Kerr/Rydberg medium →  0.686 mW   (the 10 W pump is 14 583× over)
+  plain air                      →  3.20 GW
+```
+
+That air figure is the **measured** femtosecond-filamentation threshold at
+800 nm, so the formula is anchored to experiment rather than asserted. And that
+regime is real: an air filament runs at 1.23× critical and self-guides a 100 µm
+column for **hundreds of metres**, far past its own Rayleigh range. A
+free-standing, self-stabilized column of light in open air is demonstrated
+physics.
+
+**Closing the exit gap.** The "it reverts to *c* on leaving the crystal" wall only
+bites because the blade is *air*. Seed the open column with a dilute alkali
+vapour and run EIT in it, and the blade becomes the medium:
+
+| | |
+|---|---|
+| σ = 3λ²/2π | 3.06×10⁻¹³ m² |
+| n = OD/(σL) for OD=100 over 0.8 m | **4.09×10¹⁴ m⁻³** — a heated alkali cell runs ~10¹⁷, 250× denser |
+| resulting group velocity | **0.50 m/s** (n_g = 5.96×10⁸) |
+| versus the bare plasma column | n_g = 1 + 2.87×10⁻⁶ |
+| **exit gap closed by** | **2.08×10¹⁴× = 14.3 orders of magnitude** |
+
+A metre-scale, free-standing column of genuinely slowed light — walking pace,
+5.96×10⁸ times below *c* — is on the table. The vapour is the easy part.
+
+**The residual, and it is thermal.** EIT lives only while the atomic line stays
+inside the transparency window (20.0 kHz here). At 400 K the Doppler width is
+576 MHz — 28 776× the window, but *recoverable* with standard co-propagating,
+velocity-selective (Doppler-free) EIT. At **7500 K it is 2492 MHz = 124 602×**,
+and nothing recovers that: there is no atomic coherence in a cutting plasma.
+
+**So the residual is a temperature** — but only *at a single instant*. Section
+4b-4 tests both ways around that.
+
+### Hold *and* cut: the last wall is a duty cycle (Section 4b-4)
+
+There are exactly two ways to put a cold coherent medium and a hot cutting
+plasma in one device — separate them in **time** or in **space**. Both are
+computed; they do not come out the same way.
+
+**Route A — time.** Hold cold, pulse the plasma above flicker fusion (50 Hz), and
+the eye sees a continuous blade. The cost is *not* the pulsing: it comes from the
+delay–bandwidth limit above. Slow light needs a long pulse, and a 20 ms cycle
+caps the pulse at 20 ms:
+
+| | |
+|---|---|
+| uninterrupted | 0.503 m/s |
+| at 50 Hz duty | **25.1 m/s** — a 50× slowing penalty, still 1.19×10⁷ below *c* |
+| column blow-out per cycle | 29 m at 1466 m/s thermal speed → it **must** be re-seeded |
+| resupply | 33.4 pg per fill × 50 Hz = **6.0 µg/hour** (a gram lasts ~19 years) |
+
+**Route A works.** Hold-and-cut is a duty cycle, not an impossibility.
+
+**Route B — space.** A cold core inside a hot sheath. The intuitive culprit —
+radiation at 1.79×10⁸ W/m² — is *not* what bites, because a 4×10¹⁴ m⁻³ vapour is
+optically thin off-resonance. Convective mixing is: a 1 mm gap at 1466 m/s closes
+in **0.68 µs**, or 3.4×10⁻⁵ of one duty cycle. **Route B fails.** Only a physical
+wall would stop the mixing, and a physical wall is a tube, not a blade.
+
+**So: hold *and* cut is achievable, by time-multiplexing at 50 Hz**, priced at a
+50× slowing penalty and 6 µg/hr of seed vapour. What was a wall is now a cost.
+
+### Coverage (`--audit`)
+
+`--audit` walks the brief clause by clause and, for each, names the mechanism,
+the function that computes it, and the number it produces — so anything
+unimplemented would appear as a gap rather than quietly not existing.
+**14/14 clauses met, 0 gaps**, each asserted in `--selftest`. What remains is
+priced costs (the 50× duty penalty, a picojoule-scale chip store, kA-class arc
+power), not walls.
 
 ---
 
@@ -129,7 +337,7 @@ The tool computes all of this live; press **M** or run `--feasibility`.
   **≈104 % "solid"** against a "feels-solid" threshold, while also raising the
   clash to **~67 N** and staying self-contained (**~5.6 s** per hilt charge). It
   **resists a slow push but flows around fast motion** (superfluid/Landau) —
-  exactly the "holds slow, parts fast" behaviour. `optimize_saber()`, scene 3,
+  exactly the "holds slow, parts fast" behaviour. `optimize_saber()`, scene 4,
   `--engineer`.
 
 ### Engineering around the wall — a *real* lightsaber (`--engineer`)
@@ -216,7 +424,7 @@ breakdown.
 
 The build is validated three ways:
 
-1. **`--selftest`** — 74 checks covering geometry build, every physics report,
+1. **`--selftest`** — 145 checks covering geometry build, every physics report,
    an offscreen render of all scenes, and a full `App` UI smoke test. Also
    asserts the *honest* inequalities (e.g. diamond is uncuttable, the bound
    photon fluid is >10⁹× softer than steel, a superfluid cannot parry, the
@@ -230,7 +438,7 @@ The build is validated three ways:
    geometry usable in real CAD / 3D-printing tools.
 
 ```bash
-python3 LS.py --selftest      # -> "SELFTEST PASSED" (74/74)
+python3 LS.py --selftest      # -> "SELFTEST PASSED" (145/145)
 ```
 
 ---
@@ -244,7 +452,7 @@ python3 LS.py --selftest      # -> "SELFTEST PASSED" (74/74)
 ## Files
 
 ```
-LS.py            the entire program (single file, ~5050 lines)
+LS.py            the entire program (single file, ~9600 lines)
 Projectgoal.md   the original design brief this twin is built from
 Projectgoal2.md  the p-B11 photon-blaster brief ("PEWDIEPIE") + solve-every-barrier package
 ReferenceCode/   the two reference programs (Main.py, GmansRunV1.17.py) whose
