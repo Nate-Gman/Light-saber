@@ -13,37 +13,76 @@ another blade is genuinely buildable** — as a current-carrying magnetic
 plasma-arc weapon — with every claim backed by computed physics. See
 [Engineering around the wall](#engineering-around-the-wall--a-real-lightsaber---engineer).
 
-![status](https://img.shields.io/badge/selftest-145%2F145%20passing-brightgreen)
+![status](https://img.shields.io/badge/selftest-200%2F200%20passing-brightgreen)
 ![physics](https://img.shields.io/badge/physics-cross--checked%20vs%20textbook-blue)
+![models](https://img.shields.io/badge/hilt%20models-14%20(true%20scale)-blueviolet)
+![geometry](https://img.shields.io/badge/geometry-104k%20faces%20%2F%2083k%20verts-informational)
 ![engineered](https://img.shields.io/badge/real%20saber-7%20PASS%20%2F%209%20(104%25%20solid)-orange)
-![system](https://img.shields.io/badge/solve--every--barrier-2%20solved%20%2F%203%20frontier%20%2F%201%20dropped-yellow)
+![system](https://img.shields.io/badge/solve--every--barrier-2%20solved%20%2F%202%20frontier%20%2F%201%20partial%20%2F%201%20dropped-yellow)
 
 ---
 
 ## What's new
 
-- **Enhanced model detail** — every hilt and blaster component now carries its
-  internal structure: DPF chamber electrodes, muzzle MEMS mirror segments,
-  receiver cooling vents, combustor radial fins, delay-line helical struts,
-  HfC crucible expansion-relief bands, PhC shutter electro-optic actuator ring,
-  heat-pipe manifold ring, binding-core OAM vortex rings, fuel-pellet magazine
-  with trigger guard, and surface-texture rings on both gauntlets. Total scene
-  geometry: ~88 k vertices across 8 scenes.
-- **Heat-resistant safety-glove gauntlet** — the grip gauntlet was too thin to
-  see (0.8 mm). It is now a visible **5 mm** insulated safety glove on the saber
-  (3 mm on the blaster) with a flared cuff, holding the hand at **27 °C** while
-  the engine bay runs hot.
-- **Compact PhC buffer** — the on-chip buffer (taper + uniform + mirror + store +
-  gate) was re-laid to **~192 µm** total (35 % shorter) without losing the
-  19.5 dB mirror reflectivity or the 167 group-index taper.
-- **Vectorised renderer + frame cache** — the painter's-algorithm rasteriser is
-  now NumPy-vectorised, and static scenes are cached so only changed geometry
-  re-renders. Removes the lag the added tessellation had introduced.
-- **Full-system wiring review** — physics consistency, geometry wiring, power
-  chain (chemical → light, fusion → binding + cooling), thermal chain
-  (gauntlet → heat pipes → radiator → buffer), and real-life feasibility
-  (mass, volume, fit, fightability) were all audited end-to-end. No issues
-  found; 145/145 selftest checks pass.
+- **The 13-class weight ladder — 14 hilt models, all true scale.** The flagship
+  is joined by **13 weight-class builds** (0.4 lb → 2.8 lb in 0.2 lb steps, with
+  **3.0 lb as the ceiling, not the goal** — lighter is better). Every class is
+  the *same* engineering build re-priced and re-verified live by
+  `hilt_hybrid_sim.py --ladder`: classes **1–5 are genuine miniaturised
+  down-scales** of the full chemical engine (scale 0.42–0.94 — volumes ∝ s³,
+  areas ∝ s², insulation gauges floored at physical minima, honest positive
+  burn times), classes **6–13 are full-scale**. Hardware flags are honoured
+  honestly — a class without the cone, gauntlet, or fusion reactor genuinely
+  lacks those parts in its geometry. All 14 are real modeled geometry — no
+  tokens, no stand-ins — and all exportable as per-class OBJs.
+- **Full model navigation UI.** `TAB` / `Shift-TAB` cycles all 14 hilt builds
+  (wrap-around), `PgUp`/`PgDn` cycles the 7 scenes, and the control panel gains
+  `‹ VIEW`/`VIEW ›`, `‹ MODEL`/`MODEL ›`, `ZOOM +/−`, `ZERO`, `FIRE BOLT`,
+  `QUIT` rows — every keyboard action now has an on-screen control. The topbar
+  names the loaded class with its measured true span (e.g. `CLASS 1 'WISP'
+  HILT (real scale: ~170 mm, 0.4 lb cap, scale 0.42x)`), a bottom-centre chip
+  shows the model at a glance, and the physics panel gets a `HILT MODEL`
+  readout (true span / aperture / scale).
+- **Blaster durability — same standard as the hilts.** `blaster_durability_report()`
+  models the hilt's winning Insulatrix/RTP2.0 aerogel-gradient sleeve thinned to
+  a 10.5 mm pistol sleeve, active cooling + a real stack-effect chimney draft,
+  per-part wear budgets, and the p-B11 pellet magazine. Results: skin **41 °C**
+  (touch-safe) through a full 14-shot string, zero ply violations, **14
+  shots/magazine**, DPF electrodes limiting at ~5×10⁴ shots (**~6.8 yr** at
+  20/day) — and one honestly-tagged limit: the reactor's continuous waste
+  (1.19 kW vs ~0.51 W rejection) caps **continuous** fire at **43 % duty**
+  (~65 s cooldown per magazine). Reported, not hidden. New modeled parts:
+  `bl_insulation` + `bl_heatdir` cone shroud.
+- **~100× render performance.** The rasteriser is fully NumPy-vectorised
+  (projection, normals, shading, fog, depth keys in array ops) plus:
+  per-mesh **watertight-manifold backface culling** (51/51 hilt meshes qualify;
+  open sheets keep two-sided rendering — pixel-diff verified), whole-mesh and
+  offscreen rejection, cached prepared face arrays, a **frame cache** keyed on
+  every invalidating input, **fast drag-preview mode** (sub-pixel faces dropped
+  only while the camera moves; full quality returns on settle), and memoised
+  physics reports. The 44 098-face hilt went from ~390 ms/frame (~2.5 FPS) to
+  **~4 ms cached / ~115 ms full / ~76 ms during drags**.
+- **Scale-fidelity audit & fixes.** `_parts_z_bounds()` measures true model
+  extents; labels now report the measured span (440 mm incl. heat cone, not the
+  390 mm body). Scaled classes append each part's **true measured envelope** to
+  its spec lines (a 0.42× aperture honestly reads 8.4 mm, not "20 mm"). The cut
+  bench now draws the **full** blade column (was truncated to 50 %, and a
+  `rot_x` sign error had it hanging below the block) with the camera
+  dynamically reframed to the real span; the blade standoff and camera all
+  track the class scale.
+- **Error-hardened everywhere.** Tiny-window crashes and an infinite title-clamp
+  loop eliminated (48×48 floor, clamped panels/overlay/viewport); malformed CLI
+  (`--cut abc`, `--cut -5`, `--hilt-class 99`) produces clean errors; overlay
+  exclusivity fixed; hover card wraps and sizes to content; a blade-glow
+  overlay that rendered 3200 px off the blade now shares the ignition camera;
+  empty `glove.obj` exports now always write the flagship gauntlet.
+- **Fuel regeneration + service life** (`--lifetime`) — the SOEC fuel-regen
+  loop, per-part wear budgets, and the limiting service item are modelled and
+  asserted; the gauntlet has its own independent fabrication report
+  (`--glove`: 4 plies at mill spec, cut allowance + trim).
+- **200/200 selftest checks pass** (was 145) — covering all 14 models, every
+  physics report, the durability chain, the requirement audit (17/17 clauses),
+  render sanity, and the full UI interaction sweep.
 
 ---
 
@@ -62,20 +101,29 @@ self-contained pure-Python software rasteriser (numpy + pygame).
 | Command | What it does |
 |---|---|
 | `python3 LS.py` | Interactive 3D viewer (default) |
-| `python3 LS.py --selftest` | Headless build + physics + render sanity (145 checks) |
+| `python3 LS.py --selftest` | Headless build + physics + render sanity (**200 checks**) |
 | `python3 LS.py --feasibility` | Full honest physics/feasibility report to the console |
-| `python3 LS.py --audit` | **Clause-by-clause traceability: every element of the brief → the function that computes it → its value (14/14 met)** |
+| `python3 LS.py --audit` | **Clause-by-clause traceability: every element of the brief → the function that computes it → its value (17/17 met)** |
 | `python3 LS.py --buffer` | **The exact shape of the buffering photonic crystal: buffer → decelerate → stop → bind → piston, with every stage derived** |
-| `python3 LS.py --cut [TEMP_K]` | Material cut-test table (real ablation math) |
+| `python3 LS.py --cut [TEMP_K]` | Material cut-test table (real ablation math); `TEMP_K` must be > 0 |
 | `python3 LS.py --engineer` | **Failure → engineering-workaround scorecard for a *real* plasma-arc saber** |
-| `python3 LS.py --blaster` | **p-B11 photon-bolt pistol (Projectgoal2.md): real energy budget + damage + honest walls** |
+| `python3 LS.py --blaster` | **p-B11 photon-bolt pistol (Projectgoal2.md): energy budget + damage + durability + honest walls** |
 | `python3 LS.py --system` | **"Solve every barrier" system: 6 barriers → workarounds, honesty tags, "10M-agent" optimiser** |
-| `python3 LS.py --export-obj` | Write `hilt.obj`, `engine.obj`, `microcavity_showcase.obj` to `./export/` |
+| `python3 LS.py --hilt` | The hybrid-hilt engineering report: mass budget, insulation stacks, bending check, heat-director cone |
+| `python3 LS.py --lifetime` | **Fuel regeneration + service-life report: SOEC regen loop, per-part wear budgets, limiting item** |
+| `python3 LS.py --glove` | **Independent thermal-glove model: materials, formula, fabrication process, ratings** |
+| `python3 LS.py --hilt-classes` | The 13-class weight ladder: every class's mass, mode (MINI/FULL), burn time, verdicts |
+| `python3 LS.py --hilt-class N` | Launch the viewer with class N (1–13) pre-loaded instead of the flagship |
+| `python3 LS.py --export-obj` | Write `hilt.obj`, `engine.obj`, `microcavity_showcase.obj`, `glove.obj`, `phc_buffer_showcase.obj` to `./export/` |
 | `python3 LS.py --report` | Legacy matplotlib charts (aspirational solid-beam physics) |
 
 The exported `.obj` files are standard Wavefront geometry at true SI scale
-(the hilt is 96 × 96 × 405.9 mm), importable into Blender / FreeCAD / a
-3D-print slicer.
+(the flagship hilt spans **440 mm** front-to-back including the heat-director
+cone; the pistol is 240 mm), importable into Blender / FreeCAD / a 3D-print
+slicer. `export_obj_all()` also writes the per-class OBJs under
+`export/classes/` (one true-scale model per weight class), and `glove.obj`
+always contains the real flagship gauntlet even when a glove-less class is
+loaded.
 
 ---
 
@@ -85,13 +133,54 @@ Switch with keys **1–7** or the on-screen scene buttons.
 
 | Key | Scene | Shows |
 |---|---|---|
-| **1** | **Hilt** | The whole hand-held device to scale (~390 mm long, 60–68 mm dia): emitter head, diode laser, photonic-crystal microcavity, **PhC buffer / stop-light chip**, thermal-isolation stack, internal chemical photon engine, power bank, grip, and a **5 mm heat-resistant safety-glove gauntlet** with a flared cuff. |
+| **1** | **Hilt** | The whole hand-held device to scale (**~440 mm** span including the coned heat-director, 60–68 mm dia): emitter head, diode laser, photonic-crystal microcavity, **PhC buffer / stop-light chip**, thermal-isolation stack, internal chemical photon engine, power bank, grip, and a **5 mm heat-resistant safety-glove gauntlet** with a flared cuff. **This scene hosts all 14 hilt models** — `TAB`/`Shift-TAB` or the `‹ MODEL`/`MODEL ›` buttons cycle the flagship + 13 weight classes (see [the weight ladder](#the-14-hilt-models--the-weight-class-ladder)). |
 | **2** | **Engine bay** | Close-up of the internal chemical photon engine (combustor, reactant cartridges, folded slow-light delay-line cavity, photonic-crystal shutter, heat pipes, radiator). |
 | **3** | **PhC buffer → stop → bind → piston** | **The exact shape of the buffering photonic crystal**, at a documented 20000× zoom: input mode taper, uniform fast buffer, the **chirped decelerator** (lattice constant 214.923 → 215.999 nm), the **stop line**, the **band-edge mirror** that is the forward wall, the **EIT storage core** that holds the column stationary, and the EO release gate. See [How light is actually stopped and held](#how-light-is-actually-stopped-and-held-scene-3---buffer). |
-| **4** | **Photon-binding cutaway** | The blade's internal physics zones — plasma sheath, slow-light region, bound-photon core, supersolid density-modulation lattice, Rydberg-EIT cell, confinement rings — the visual companion to *"what would bind slowed light into a solid?"* |
-| **5** | **Cut test** | A **live cutting simulation** — press `SPACE` (or **RUN CUT**) and the blade actually ablates into the block at the real recession rate (accelerated 25×), the kerf deepens with a live depth/percent/time readout, and it stops at breakthrough. Cycle materials with `,` / `.`; **RESET CUT** to restart. Uncuttable materials (diamond) stall at 0 %. |
-| **6** | **Microcavity showcase** | The genuinely ~80 µm WS₂/CsPbBr₃ photonic-crystal microcavity, shown at a documented 2000× zoom so the lattice is legible. |
-| **7** | **Photon-bolt pistol** | The p-B11 "Lumina Blaster" (Projectgoal2.md) to scale — muzzle, reflective barrel, photonic-crystal densifier, fusion chamber, grip/magazine. Press `SPACE` to **fire** the 2-inch photon bolt. HUD shows the real energy budget, focal damage, and honest walls. |
+| **4** | **Photon-binding cutaway** | The blade's internal physics zones — plasma sheath, slow-light region, bound-photon core, supersolid density-modulation lattice, Rydberg-EIT cell, confinement rings — the visual companion to *"what would bind slowed light into a solid?"* (documented 4× enlargement, labelled on screen). |
+| **5** | **Cut test** | A **live cutting simulation** — press `SPACE` (or **RUN CUT**) and the blade actually ablates into the block at the real recession rate (accelerated 25×), the kerf deepens with a live depth/percent/time readout, and it stops at breakthrough. The blade is drawn at its **true full length** (0.5–1.0 m by the sliders) and the camera reframes to the real span. Cycle materials with `,` / `.`; **RESET CUT** to restart. Uncuttable materials (diamond) stall at 0 %. |
+| **6** | **Microcavity showcase** | The genuinely ~80 µm WS₂/CsPbBr₃ photonic-crystal microcavity, shown at a documented 2000× zoom so the lattice is legible (with an unzoomed true-scale reference dot for honesty). |
+| **7** | **Photon-bolt pistol** | The p-B11 "Lumina Blaster" (Projectgoal2.md) to scale (240 mm) — muzzle, reflective barrel, photonic-crystal densifier, fusion chamber, **Insulatrix aerogel sleeve + coned heat-director shroud**, grip/magazine. Press `SPACE` (or **FIRE BOLT**) to **fire** the 2-inch photon bolt. HUD shows the real energy budget, focal damage, durability, and honest walls. |
+
+---
+
+## The 14 hilt models — the weight-class ladder
+
+The hilt scene hosts the flagship plus **13 weight-class builds**, solved by
+`hilt_hybrid_sim.py --ladder` and each verified live through `hilt_mass_budget`
++ `hilt_class_eval`. The **3.0 lb figure is a ceiling, not a goal** — lighter
+is better, and the lightest builds are genuine miniatures.
+
+| Cls | Style | Cap (lb) | Scale | Mode | Notable hardware |
+|---|---|---|---|---|---|
+| 1 | **Wisp** | 0.4 | 0.42× | MINI ENGINE | smallest functioning down-scale of the full chemical engine (~170 mm) |
+| 2 | **Stiletto** | 0.6 | 0.60× | MINI ENGINE | mini + buffer pack |
+| 3 | **Foil** | 0.8 | 0.60× | MINI ENGINE | + heat-director cone + gauntlet |
+| 4 | **Shoto** | 1.0 | 0.60× | MINI ENGINE | + 30 Wh pack, cone + gauntlet |
+| 5 | **Rapier** | 1.2 | 0.94× | MINI ENGINE | near-full scale, single cartridge |
+| 6 | **Gladius** | 1.4 | 1.00× | FULL ENGINE | gauntlet fitted |
+| 7 | **Katana** | 1.6 | 1.00× | FULL ENGINE | the reference trim |
+| 8 | **Sabre** | 1.8 | 1.00× | FULL ENGINE | extra buffer + cartridge |
+| 9 | **Broadsword** | 2.0 | 1.00× | FULL ENGINE | largest buffer pack |
+| 10 | **Baton** | 2.2 | 1.00× | FULL ENGINE | cone + gauntlet |
+| 11 | **Claymore** | 2.4 | 1.00× | FULL ENGINE | gauntlet, 0.49 kg buffer |
+| 12 | **Sentinel** | 2.6 | 1.00× | FULL ENGINE | cone + gauntlet, 19.8 Wh pack |
+| 13 | **Colossus** | 2.8 | 1.00× | FULL ENGINE | fusion reactor + gauntlet, the ceiling build |
+
+**How miniaturisation is honest:** the whole hilt is uniformly scaled
+(`verts × s`, pivots and explode offsets included — verified `z_end/flagship =
+s` exactly), then the class's hardware flags remove the subsystems it does not
+fit. Mass scales ~s³ for volumes, ~s² for surface items, and wall/insulation
+gauges are floored at their physical minima — so a 0.42× Wisp is not a fantasy
+scaling but a re-priced engineering build with an honest (small, positive)
+chemical burn time. Every class is bare-hand safe (grip skin under ISO-13732),
+holds the 3× bending margin, and violates no bay-layer service temperature —
+all asserted in `--selftest`.
+
+**Scale accuracy is measured, not assumed.** Each scaled part's hover card
+appends its *true measured envelope* (`scale 0.42x build -- true size
+8.4 x 8.4 x 0.8 mm`), the topbar reports the measured z-span (cone included),
+the physics panel shows `true span / aperture / scale`, and the blade standoff
+and camera track the class scale.
 
 ---
 
@@ -99,11 +188,12 @@ Switch with keys **1–7** or the on-screen scene buttons.
 
 ```
 1..7 .......... switch scene            mouse drag L .... orbit
-mouse wheel ... zoom (around cursor)    drag R/M ........ pan
-R ............. reset view              E ............... exploded view
-X ............. section cut             L ............... part labels
-P ............. BLUEPRINT schematic overlay (BOM + dimensions + title block)
-SPACE / B ..... ignite / extinguish the plasma blade
+PGUP / PGDN ... previous / next scene   drag R/M ........ pan
+mouse wheel ... zoom (around cursor)    R ............... reset view
+E ............. exploded view           X ............... section cut
+L ............. part labels             P ............... BLUEPRINT overlay
+TAB / Sh-TAB .. next / previous hilt model (flagship + 13 classes)
+SPACE / B ..... context action: ignite blade / run-pause cut / FIRE bolt
 F ............. arm the internal chemical photon engine (pulsed reionize)
 UP / DOWN ..... blade length 0.5–1.0 m  LEFT / RIGHT .... blade diameter
 [ / ] ......... plasma temperature 5000–10000 K
@@ -111,16 +201,25 @@ UP / DOWN ..... blade length 0.5–1.0 m  LEFT / RIGHT .... blade diameter
 I ............. info overlay            M ............... math / proofs overlay
 Z ............. "how close to zero" derivation (Section 4b-2)
 M / Z / I ..... press again to page through long derivations, then dismiss
+                (overlays are mutually exclusive — one open at a time)
 O ............. export OBJ              ESC / Q ......... quit
 ```
 
 Everything is also on the **mouse-operable control panel** (left): scene
-buttons, view toggles, blueprint, ignite/arm, material cycler, and blade
-sliders.
+buttons, `‹ VIEW`/`VIEW ›` scene cycler, `‹ MODEL`/`MODEL ›` model cycler +
+live model indicator, view toggles (explode / section / labels / blueprint),
+zoom +/-, ignite/arm, material cycler, `RUN CUT`/`RESET CUT`, `FIRE BOLT`,
+INFO/MATH/ZERO page buttons, `EXPORT`/`QUIT`, and the three blade sliders.
+**Every keyboard action has an on-screen control.**
 
 Press **M** in any scene for the live math overlay — it is scene-aware
 (buffer/stop/piston proofs in scene 3, binding proofs in scene 4, cutting
 proofs in scene 5, device proofs elsewhere).
+
+**Robustness:** the UI is error-tested down to a 48×48 window (resize floor —
+SDL rejects smaller surfaces), with clamped panels, wrapped hover cards,
+truncated topbar titles, and a clipped hint bar so no text draws offscreen at
+any size.
 
 ---
 
@@ -335,7 +434,7 @@ The tool computes all of this live; press **M** or run `--feasibility`.
   a **photon density ~5×10²⁰ m⁻³** (in the 10²⁰–10²⁵ target band), radiation
   pressure ~400 Pa, and a **Z-pinch magnetic pressure ~10 kPa** — together
   **≈104 % "solid"** against a "feels-solid" threshold, while also raising the
-  clash to **~67 N** and staying self-contained (**~5.6 s** per hilt charge). It
+  clash to **~67 N** and staying self-contained (**~6 s** per hilt charge). It
   **resists a slow push but flows around fast motion** (superfluid/Landau) —
   exactly the "holds slow, parts fast" behaviour. `optimize_saber()`, scene 4,
   `--engineer`.
@@ -351,27 +450,29 @@ computed live):
 
 | Function | Real mechanism | Verdict |
 |---|---|---|
-| Fixed-length glowing blade | **Z-pinch / Bennett** self-confinement (1.5 kA confines the column) | ✅ PASS |
+| Fixed-length glowing blade | **Z-pinch / Bennett** self-confinement (~1.49 kA confines the column < ~3.17 kA design) | ✅ PASS |
 | Cuts real materials | ablation energy balance (steel ~1.2 mm/s; diamond still uncuttable) | ✅ PASS |
-| **Blade-vs-blade clash / parry** | **Ampère force** between two currents — 50 N clash at **~2.7 kA** | ✅ PASS |
-| Real blade "stiffness" | **Z-pinch magnetic pressure ~7.5 kPa** — ~3100× the photon fluid | ✅ PASS |
+| **Blade-vs-blade clash / parry** | **Ampère force** between two currents — ~67 N clash at the ~3.17 kA design current (~8.2 kA for a full 445 N block) | ✅ PASS |
+| Real blade "stiffness" | **Z-pinch magnetic pressure ~10 kPa** — ~4200× the photon fluid | ✅ PASS |
 | Cool grip | layered HfC/aerogel/MLI/heat-pipe stack | ✅ PASS |
-| **Self-contained power** | hybrid supercap (buffers the pulsed arc) + 2.5 kWh in-hilt battery → **~6 s active blade per charge**, ~27 s on a 12 kWh backpack | ✅ PASS |
-| Lethality | **intentional** — 2.7 kA + 2.6 MW, cuts flesh instantly, stores ~5000× a lethal dose | ⚔️ WEAPON (by design) |
-| Rigid "solid light" | real "solid light" (photonic Mott insulator, Simon 2019) **exists** — but at ~10 mK on a chip; a warm metre blade is ~10⁶× too hot → bypassed by the arc | ⟳ WALL / bypassed |
+| **Self-contained power** | hybrid supercap (buffers the pulsed arc) + 2.5 kWh in-hilt battery → **~6 s active blade per charge**, ~24 s on a 12 kWh backpack | ✅ PASS |
+| Lethality | **intentional** — 3.2 kA + 3.0 MW, cuts flesh instantly, stores ~6000× a lethal electrical dose | ⚔️ WEAPON (by design) |
+| **"Solid light" — *redefined*** | **maximally-dense photon beam** — n ≈ 5×10²⁰ photons/m³; radiation pressure ~400 Pa + Z-pinch ~10 kPa ≈ **104 % "solid"** (resists a slow push, flows around fast motion) | ✅ PASS |
+| Rigid *crystalline* "solid light" | real "solid light" (photonic Mott insulator, Simon 2019) **exists** — but at ~10 mK on a chip; a warm metre blade is ~10⁶× too hot → bypassed by the arc | ⟳ WALL / bypassed |
 
-**Result: 6 of 8 functions PASS**, 1 is lethal-by-design (intended), 1 (rigid
-"solid light") stays a physics wall, bypassed by the plasma arc. A lightsaber
-that **glows, holds a fixed length, cuts, clashes with another blade, and runs
-self-contained (ignite-for-a-fight) is buildable with today's physics** — as a
-kA / MW-class, intentionally-lethal plasma-arc weapon. Run
-`python3 LS.py --engineer` for the full derivation.
+**Result: 7 of 9 functions PASS**, 1 is lethal-by-design (intended), 1 (rigid
+crystalline "solid light") stays a physics wall, bypassed by the plasma arc —
+and its *redefined* solid-like function is itself a PASS. A lightsaber
+that **glows, holds a fixed length, cuts, clashes with another blade, resists
+like a solid, and runs self-contained (ignite-for-a-fight) is buildable with
+today's physics** — as a kA / MW-class, intentionally-lethal plasma-arc weapon.
+Run `python3 LS.py --engineer` for the full derivation.
 
-### The photon trilogy — third device: the p-B11 photon-bolt pistol (`--blaster`, scene 6)
+### The photon trilogy — third device: the p-B11 photon-bolt pistol (`--blaster`, scene 7)
 
 Per `Projectgoal2.md`, the set is completed with a handheld directed-energy
 sidearm — **"PEWDIEPIE"** — firing **2× .50-BMG-energy (36 kJ) photon bolts** from
-an aneutronic proton-boron-11 micro-fusion pulse, built to scale as **scene 6**
+an aneutronic proton-boron-11 micro-fusion pulse, built to scale as **scene 7**
 (press `SPACE` to fire). The energy budget is real and self-consistent (36 kJ =
 ~0.5 µg of p-B11 fuel = 8.6×10¹⁶ reactions, 212 TW peak). **Optimized**: an
 upgraded photonic crystal (40 % conversion) and a tighter 3 mm focal spot give
@@ -381,7 +482,25 @@ ablation threshold**; a bigger charge scales the shot linearly. The honest walls
 the "solid photon bullet flying like a slug" is fiction — once free of the
 crystal it is *light*, arriving at *c* with negligible recoil. As a
 **fusion-pumped directed-energy weapon** it works; as a slow glowing projectile
-it does not. Run `python3 LS.py --blaster`.
+it does not.
+
+**Durability (same engineering standard as the hilts):** the pistol carries the
+hilt's winning **Insulatrix/RTP2.0 aerogel-gradient sleeve** (alumina foam →
+ceramic fibre → silica aerogel → MLI → carbon aerogel) thinned to a 10.5 mm
+sleeve around the DPF chamber, modelled as real transient erfc conduction
+through every ply during a full 14-shot magazine string — skin reaches **41 °C
+(touch-safe)**, interior 143 °C, zero ply service-temperature violations. Heat
+rejection is 500 W of fusion-powered active cooling plus a real **stack-effect
+chimney draft** through the vent slots (same model as the hilt's cone) — and
+the honest verdict is a **duty limit, not a pass**: the reactor's ~1.19 kW
+continuous waste beats the ~0.51 W rejection, so sustained fire is **43 %
+duty**, with a magazine's heat shedding over ~65 s. Per-part wear budgets
+(same model as the saber's service-life report) put the DPF tungsten
+electrodes as the limiting item at ~5×10⁴ shots ≈ **6.8 years** at 20
+shots/day; the magazine holds **14 p-B11 pellets**. All of it is computed live
+by `blaster_durability_report()` and shown in scene 7 and `--blaster` —
+including the duty-cycle limit, which is tagged PARTIAL rather than faked into
+a PASS. Run `python3 LS.py --blaster`.
 
 ### Solve *every* barrier — the complete system (`--system`)
 
@@ -422,23 +541,35 @@ breakdown.
 
 ## Verification
 
-The build is validated three ways:
+The build is validated four ways:
 
-1. **`--selftest`** — 145 checks covering geometry build, every physics report,
-   an offscreen render of all scenes, and a full `App` UI smoke test. Also
-   asserts the *honest* inequalities (e.g. diamond is uncuttable, the bound
-   photon fluid is >10⁹× softer than steel, a superfluid cannot parry, the
-   free-air arc is genuinely MHD-unstable, and the residual blade heat is still
-   many suns — mitigated, not eliminated).
+1. **`--selftest`** — **200 checks** covering: geometry build of every model
+   (all 14 hilts, engine, buffer, binding, cut bench, microcavity, blaster,
+   blade), every physics report finite, conservation laws, the *honest*
+   inequalities (diamond is uncuttable, the bound-photon fluid is >10⁹× softer
+   than steel, a superfluid cannot parry, the free-air arc is genuinely
+   MHD-unstable, residual blade heat is still many suns), the class ladder
+   (real miniaturisation, hardware flags gate real parts, every feasible
+   class inside its cap and the 3 lb ceiling, mini classes keep honest
+   positive burn times), blaster durability (touch-safe sleeve, duty limit,
+   wear budgets), fuel regeneration, glove fabrication, an offscreen render
+   of every geometry scene, and a full `App` UI smoke test (all 7 scenes,
+   blaster fire, blueprint, all overlays + paging, all 14 models, every
+   button/slider hit-tested).
 2. **Independent physics cross-check** — every core equation (photon energy,
    Stefan-Boltzmann flux, effective photon mass, speed of sound, healing
    length, bulk modulus, binding temperature, cavity finesse, ablation energy,
    Deborah number) reproduces the textbook value to zero relative error.
 3. **OBJ export** — produces valid, watertight, correctly-scaled Wavefront
-   geometry usable in real CAD / 3D-printing tools.
+   geometry usable in real CAD / 3D-printing tools, including per-class files.
+4. **Interaction & edge-case sweeps** — headless event tests exercise orbit /
+   pan / zoom / explode / section / overlays / blaster fire / engine ignite /
+   live cut / model cycling / resize storms (48×48 up to 3000×2000), and the
+   malformed-CLI paths (`--cut abc`, `--cut -5`, `--hilt-class 99`) — all
+   verified clean.
 
 ```bash
-python3 LS.py --selftest      # -> "SELFTEST PASSED" (145/145)
+python3 LS.py --selftest      # -> "SELFTEST PASSED" (200/200)
 ```
 
 ---
@@ -452,11 +583,16 @@ python3 LS.py --selftest      # -> "SELFTEST PASSED" (145/145)
 ## Files
 
 ```
-LS.py            the entire program (single file, ~9600 lines)
-Projectgoal.md   the original design brief this twin is built from
-Projectgoal2.md  the p-B11 photon-blaster brief ("PEWDIEPIE") + solve-every-barrier package
-ReferenceCode/   the two reference programs (Main.py, GmansRunV1.17.py) whose
-                 architecture this follows
-README.md        this file
-overview.md      architecture + full physics breakdown
+LS.py               the entire program (single file, ~11 900 lines)
+Insulatrix.py       insulation material database (aerogels, MLI, ceramics) —
+                    source of the hilt/blaster thermal stacks
+CeramicCement.py    ceramic/cement material database — hilt shell candidates
+RTP2.0.py           refractory/thermal-protection database — crucible & stack
+hilt_hybrid_sim.py  the weight-class hybridisation sweep: ~29 k builds swept
+                    for the lightest feasible hilt (--ladder solves the 13 classes)
+Projectgoal.md      the original design brief this twin is built from
+Projectgoal2.md     the p-B11 photon-blaster brief ("PEWDIEPIE") + solve-every-barrier package
+export/             OBJ output (hilt, engine, microcavity, glove, buffer, classes/)
+README.md           this file
+overview.md         architecture + full physics breakdown
 ```
