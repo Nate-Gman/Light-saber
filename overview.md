@@ -53,7 +53,7 @@ spec at the top, a pure-Python software renderer, and a live physics engine.
 | **5 — Geometry** | `build_hilt(spec)` (flagship + all 13 scaled classes), `build_engine_parts()`, `build_buffer_showcase()`, `build_binding_showcase()`, `build_cut_test()`, `build_microcavity_showcase()`, `build_blade_mesh()`, `build_blaster()`. Plus `_parts_z_bounds()` measured-extent helper used for honest labels and camera framing. |
 | **6 — Renderer** | `Renderer`: orbit/pan/zoom camera, section cut, exploded view, hover-pick, part labels, `project()` overlay helper, fast preview mode. |
 | **7 — Application** | `App`: pygame event loop, 7 scenes × 14 hilt models, fully mouse-operable control panel (buttons + sliders + cyclers), live memoised HUD panels, scene-aware math overlay, blueprint overlay, model navigation, cut-test live sim, thermal watchdog. |
-| **8 — Selftest / reports / main** | `selftest()` (**200 checks**), `print_feasibility()`, `print_buffer()`, `print_cut_test()`, `print_engineering()`, `print_blaster()`, `print_hilt()`, `print_lifetime()`, `print_glove()`, `print_hilt_classes()`, `print_system()`, `export_obj_all()`, `export_hilt_class_objs()`, `main()` with the CLI. |
+| **8 — Selftest / reports / main** | `selftest()` (**216 checks**), `stress_test()` (invariant sweep + report-level checks incl. fabrication/BOM/SVG/regression), all `print_*` console reports, `export_obj_all()`, `export_hilt_class_objs()`, `export_blueprint_svg()` + `export_blaster_blueprint_svg()` + `export_glove_blueprint_svg()` (3-sheet SVG drawing set), `regression_snapshot()` / `run_regression()` (golden metric diff), `main()` with the CLI. |
 
 The `DIMS`/`PHYS`/`MATERIALS` dicts at the top are the only place numbers are
 authored; everything downstream is derived, so changing a spec value updates the
@@ -586,13 +586,18 @@ suns).
 ## 8. Rendering & UI — the performance architecture
 
 No GPU — a pure-NumPy software rasteriser pushed to interactive rates by a
-layered optimisation stack. The 44 098-face hilt went from ~390 ms/frame
-(~2.5 FPS) to **~4 ms cached / ~115 ms full / ~76 ms during drags** — about a
-100× effective speedup.
+layered optimisation stack. The 42,638-face hilt went from ~365 ms/frame
+(~2.5 FPS) to **~0 ms cached / ~224 ms full settle / ~43 ms during camera
+drags (~23 fps)** — about a 5× effective speedup over the previous vectorised
+pass and ~9× over the per-face loop it replaced.
 
-- **Vectorised pipeline** — projection, camera transform, face normals,
-  backface test, flat shading, fog, and depth keys all run as NumPy array ops
-  over whole meshes, not per-face Python.
+- **Baked scene graph + vectorised pipeline** — `Renderer._bake()` concatenates
+  all static verts/faces into global arrays once (per-face colour / watertight /
+  part-index / sectionable metadata alongside), so projection, camera transform,
+  normals, backface test, flat shading, fog, and depth keys run as ~2 NumPy
+  array ops per frame instead of ~100 per-mesh batches. The camera transform is
+  fused (`cam = V @ Rᵀ + T`), so no intermediate vertex arrays are allocated;
+  `Mesh.world_verts()` caches `verts + pivot` for non-spinning meshes.
 - **Watertight-manifold backface culling** — `Mesh._prepare()` runs a one-time
   manifold test (every edge shared by exactly two oppositely-directed
   half-edges). For a closed oriented mesh the first surface along any view ray
@@ -606,14 +611,21 @@ layered optimisation stack. The 44 098-face hilt went from ~390 ms/frame
 - **Prepared face arrays** — per-mesh `F3`/`F4` index arrays (with an
   unusual-arity fallback) are built once at `_prepare()`, killing the
   per-frame `fromiter`/`asarray` rebuilds.
-- **Frame cache** — `App._draw` keys the rendered surface on every invalidating
-  input (scene, camera, explode/section/labels, slider params, material index,
-  hover/selected, overlays, viewport size, fast flag). A static scene costs ~4
-  ms; only real changes re-render.
+- **Frame cache + hover decoupling** — `App._draw` keys the rendered surface
+  on every invalidating input (scene, camera, explode/section/labels, slider
+  params, material index, hover/selected, overlays, viewport size, fast flag).
+  A static scene costs ~0 ms; plain mousemove costs ~0 ms too — hover is
+  re-tested against the last render's cached screen discs (`update_hover`),
+  and only a genuine part-boundary crossing flips `hovered` and redraws.
+- **Cached UI text** — `_text()` memoises `font.render` per (font, string,
+  colour), removing dozens of per-frame re-rasterisations from every panel,
+  button, chip, label and the blueprint overlay.
 - **Fast drag-preview mode** — during orbit/pan/slider drags and explode
-  transitions, sub-pixel faces and small seams are skipped. The flag is in the
-  cache key, so full quality returns the instant motion settles — the static
-  render always draws every face.
+  transitions the viewport renders at **half resolution** (upscaled on the
+  blit) with **stride-3 face decimation applied before the math**, a post-cull
+  cap on polygon count, and no outline seams. The flag is in the cache key, so
+  full quality returns the instant motion settles — the static render always
+  draws every face.
 - **Memoised physics** — `App._feas()`/`_rpt()` cache `full_feasibility_report`,
   `engineered_saber_report`, `photon_buffer_report`, `zero_velocity_report`,
   `beam_stabilization_report`, `duty_cycle_blade_report`, `photon_binding_report`,
@@ -648,7 +660,7 @@ layered optimisation stack. The 44 098-face hilt went from ~390 ms/frame
 
 ## 9. Validation (why the numbers can be trusted)
 
-1. **`--selftest`** — **200 assertions**: geometry builds for **all 14 hilt
+1. **`--selftest`** — **216 assertions**: geometry builds for **all 14 hilt
    models + every scene**, all reports finite, an offscreen render of every
    geometry scene, and the full `App` (7 scenes, blaster-fire, engine ignite,
    live cut, blueprint, all overlays + paging, all 14 models, every control)
@@ -685,6 +697,14 @@ layered optimisation stack. The 44 098-face hilt went from ~390 ms/frame
    orbit/pan/zoom/explode/section/overlays/fire/ignite/cut/model-cycle and
    resize storms 48×48 → 3000×2000; malformed CLI (`--cut abc`, `--cut -5`,
    `--hilt-class 99`) produces clean errors — all verified clean.
+6. **Stress + golden regression** — `--stress` runs the deterministic
+   invariant sweep (25k+ checks per 1,000 samples; >1.25M verified at 50k)
+   including report-level checks on the fabrication/BOM reports, the SVG
+   blueprint exports, and the regression snapshot itself. `--regression` /
+   `--regression-check` write and diff a **1,662-metric golden snapshot**
+   (every report, both optimisers, all PHYS/DIMS constants, geometry stats)
+   — invariant sweeps prove the physics is *self-consistent*; the baseline
+   proves it *hasn't silently drifted*.
 
 ---
 
@@ -706,10 +726,10 @@ layered optimisation stack. The 44 098-face hilt went from ~390 ms/frame
   sleeve (skin 41 °C, zero violations), stack-effect chimney, honest **43 %
   duty limit**, DPF electrodes limiting at ~5×10⁴ shots / ~6.8 yr, 14-pellet
   magazine. New modeled parts `bl_insulation` + `bl_heatdir`.
-- **~100× render performance** — full vectorisation + per-mesh watertight
-  backface culling + offscreen/mesh rejection + prepared face arrays + frame
-  cache + fast drag preview + memoised physics reports. Hilt: 390 ms → ~4 ms
-  cached / ~115 ms full / ~76 ms drag.
+- **Baked-scene-graph renderer** — global vectorised arrays + fused camera
+  transform + per-face watertight flags + half-res/stride-3 drag preview +
+  hover decoupling + cached UI text. Hilt: ~365 ms → ~0 ms cached, ~224 ms
+  settle, ~43 ms during camera drags (~23 fps).
 - **Scale-fidelity audit** — `_parts_z_bounds()` measures true extents; labels
   report measured span (440 mm incl. cone); scaled parts append true measured
   envelopes (a 0.42× aperture honestly reads 8.4 mm); the cut bench draws the
@@ -728,8 +748,9 @@ layered optimisation stack. The 44 098-face hilt went from ~390 ms/frame
   radial fins, delay-line helical struts, HfC crucible expansion-relief bands,
   PhC shutter EO actuator ring, heat-pipe manifold ring, binding-core OAM
   vortex rings, fuel-pellet magazine + trigger guard, surface-texture rings.
-  Total geometry ~83 k verts / ~104 k faces across the modeled categories.
-- **200/200 selftest checks** (was 145) — covering all 14 models, every report,
+  The flagship hilt alone is ~34 k verts / ~43 k faces; total modeled
+  geometry across all scenes is higher.
+- **216 selftest checks** — covering all 14 models, every report,
   the durability chain, the audit (17/17 clauses), render sanity, and the full
   UI interaction sweep.
 

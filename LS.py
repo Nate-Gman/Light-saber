@@ -10,11 +10,14 @@ BUILDABLE "lightsaber" design identified in Projectgoal.md: not the fictional
 indefinite solid-light blade (which the physics rules out -- see --feasibility),
 but the grounded 2025-2030 prototype -- a fiber/diode-laser-driven ionized
 plasma channel, enhanced by a real room-temperature exciton-polariton photonic
-crystal microcavity, powered by a supercapacitor/battery bank in the hilt (with
-an optional external CHEMICAL photon-buildup pod -- no nuclear component: a
-combustion-heated blackbody emitter pumps a high-finesse spiral delay-line
-cavity that a fast photonic-crystal shutter cavity-dumps, the same real
-mechanism as a Q-switched laser).
+crystal microcavity, powered by a Li-ion energy bank in the hilt. A
+chemical photon engine occupies the engine bay: a combustion-heated blackbody
+emitter drives an explicitly FRONTIER tagged pumped-gain/conversion stage
+(a passive blackbody cannot usefully feed a narrow high-finesse cavity), the
+coherent output charges a folded delay-line cavity, and a fast photonic
+shutter cavity-dumps it -- the same real mechanism as a Q-switched laser. The
+optional minuscule p-B11 fusion reactor is retained only as an ASSUMED
+supplemental-power what-if, never as a buildable baseline component.
 
 Every mechanical part is built AT TRUE SCALE (millimetres, SI units) from the
 DIMS/PHYS spec below -- nothing is shrunk to a token "1/45 scale" miniature.
@@ -36,14 +39,15 @@ honest conclusion, including the ones that show a subsystem is NOT feasible
 at this size/power -- that is the point of building this as a real
 engineering tool rather than a prop description.
 
-Dependencies: numpy, pygame (interactive viewer). matplotlib + scipy are only
-imported lazily by --report (legacy static charts) so the viewer stays light.
+Dependencies: numpy, pygame (interactive viewer). matplotlib is imported
+lazily only by --report (legacy static charts) so the viewer stays light.
 
 --------------------------------------------------------------------------------
 RUN
 --------------------------------------------------------------------------------
     python3 LS.py                  # interactive 3D viewer (default)
     python3 LS.py --selftest       # headless build + physics + render sanity
+    python3 LS.py --stress         # deterministic 75k-check physics invariant sweep
     python3 LS.py --feasibility    # full honest physics/feasibility report
     python3 LS.py --buffer         # PhC buffer->stop->bind->piston: the exact shape that
                                    #   stops light, holds it, and is pushed out by more light
@@ -55,8 +59,14 @@ RUN
     python3 LS.py --hilt-class N   # interactive viewer with weight class N (1..13) as the hilt
     python3 LS.py --lifetime       # fuel regeneration + service-life report (closed reactant loop)
     python3 LS.py --glove          # the thermal glove: materials, pattern, seams, fabrication
+    python3 LS.py --fabrication    # every hilt component: spec, dimensions, tolerances,
+                                   #   assembly procedure + the buildable/frontier boundary
     python3 LS.py --report         # legacy matplotlib static charts
     python3 LS.py --export-obj     # write OBJ+MTL of the hilt (+ all 13 class hilts) to ./export/
+    python3 LS.py --export-blueprint  # write the 3-sheet SVG blueprint set to ./export/
+                                   #   (hilt side elevation + sections, blaster, glove)
+    python3 LS.py --regression     # write the golden metric snapshot (export/regression_baseline.json)
+    python3 LS.py --regression-check  # diff live metrics vs the baseline (exit 1 on drift)
 
 --------------------------------------------------------------------------------
 CONTROLS
@@ -76,7 +86,7 @@ CONTROLS
   , / . ............. cycle CUT-TEST material             SPACE/B ... ignite/extinguish blade
   UP/DOWN ........... blade length 0.5-1.0 m               LEFT/RIGHT blade dia
   [ / ] ............. plasma temperature 5000-10000 K
-  F ................. arm the internal Chem Photon Engine (pulsed reionize)
+  F ................. arm the internal Chem Photon Engine (pulsed seed flash)
   I ................. info overlay (what this is / is not) M ... math overlay (all proofs)
   Z ................. "how close to zero" derivation: how nearly stationary the
                       held light gets, and the floor where the question dissolves
@@ -94,17 +104,35 @@ import random
 import argparse
 import warnings
 
-warnings.filterwarnings("ignore")
+# Keep physics/numerical warnings visible (they are diagnostics, not noise);
+# silence only third-party deprecation chatter around the optional viewer libs.
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", category=PendingDeprecationWarning)
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import numpy as np  # hard dependency
+
+try:  # optional accelerator; LS.py falls back to its own Thomas solver
+    from scipy.sparse import diags as _sp_diags
+    from scipy.sparse.linalg import factorized as _sp_factorized
+except Exception:  # pragma: no cover - depends on the user's environment
+    _sp_diags = None
+    _sp_factorized = None
 
 try:
     import pygame
 except Exception:  # pragma: no cover - only if pygame missing
     pygame = None
 
-from scipy.constants import h, hbar, c, k as KB, sigma as SIGMA_SB, e as ECHARGE, mu_0 as MU0
+# CODATA constants kept local so numpy + pygame remain the only runtime
+# dependencies of the physics model / viewer; scipy stays a lazy --report import.
+h = 6.62607015e-34                 # Planck constant, J s
+hbar = 1.0545718176461565e-34      # reduced Planck constant, J s
+c = 299792458.0                    # speed of light, m/s
+KB = 1.380649e-23                  # Boltzmann constant, J/K
+SIGMA_SB = 5.6703744191844314e-08  # Stefan-Boltzmann constant, W/(m^2 K^4)
+ECHARGE = 1.602176634e-19          # elementary charge, C
+MU0 = 1.25663706127e-06            # vacuum permeability, N/A^2
 
 
 # =============================================================================
@@ -196,7 +224,7 @@ DIMS = {
     # The HfC crucible stays: it is the ONLY candidate whose melting point
     # (4173 K) clears the 3800 K combustor with real margin -- the sweep
     # correctly failed every ZrC (3700 K) and SiC (~3100 K) variant.
-    "hfc_crucible_t_mm":     4.0,   # HfC liner around the combustor
+    "hfc_crucible_t_mm":     6.0,   # HfC liner/thermal-sink thickness around the combustor
     "graphene_layer_t_mm":   0.3,
     "aerogel_t_mm":          5.0,   # primary POLYIMIDE aerogel liner (G1-flex)
     "mli_layers":             30,   # foil-pair count (real N-shield formula)
@@ -229,8 +257,8 @@ DIMS = {
     # liner absorbs, so the cone is AlN ceramic -- it is allowed to run hot;
     # it is a heat component, not a hand surface.
     "cone_len_mm":           45.0,  # axial length of the director cone
-    "cone_base_od_mm":       68.0,  # base OD = engine bay OD (clean line)
-    "cone_tip_od_mm":        38.0,  # tip OD = blade 30 mm + 4 mm annulus
+    "cone_base_od_mm":       38.0,  # small base around the aperture (blade + 4 mm annulus)
+    "cone_tip_od_mm":        68.0,  # flared forward reflector: ray-marched to throw heat forward
     "cone_wall_mm":           1.5,  # AlN ceramic frustum wall
     "cone_gap_mm":            3.0,  # standoff gap from the emitter face
     "cone_vents":             12,   # intake vents around the base ring
@@ -270,13 +298,14 @@ DIMS = {
     # A combustion-heated blackbody emitter continuously pumps a folded
     # high-finesse delay-line cavity with an inline slow-light photonic-
     # crystal segment; a fast photonic-crystal shutter cavity-dumps the
-    # accumulated energy in a directional burst to help re-ionize the full
-    # blade column faster than a continuous low-power laser alone can.
+    # accumulated energy in a directional burst. Correct SI air-breakdown
+    # units show that even the optimistic focal flash is sub-millimetre-scale, not enough
+    # to re-ionize the full blade aperture.
     # Fitting a genuine engine (not just a token part) required lengthening
     # the hilt beyond the minimal 20-30 cm prop spec -- an honest SWaP
     # consequence, reported rather than hidden.) --------------------------
     "engine_bay_len_mm":     95.0,   # new hilt section housing the engine
-    "engine_bay_od_mm":      68.0,   # bulged from the 60 mm grip
+    "engine_bay_od_mm":      70.0,   # bulged from the 60 mm grip for insulation + buffer volume
     "combustor_d_mm":        16.0,   # combustion / blackbody-emitter chamber
     "combustor_len_mm":      22.0,
     "cavity_coil_od_mm":     30.0,   # folded delay-line cavity envelope
@@ -286,7 +315,7 @@ DIMS = {
     "shutter_d_mm":          30.0,   # photonic-crystal shutter disc
     "shutter_grid":             8,   # NxN shutter-element grid shown
     "cartridges":               2,   # reactant micro-cartridges
-    "cartridge_d_mm":         7.0,
+    "cartridge_d_mm":        17.0,   # minimum-volume dense Al + liquid-O2-class charge packaging
     "cartridge_len_mm":      45.0,
     "cartridge_mass_g":      12.0,   # metal-powder/oxidizer charge per cartridge
 
@@ -346,26 +375,30 @@ PHYS = {
     "m_eff_kg":                 9.1e-35,  # polariton effective mass (aspirational)
     "n_target_m3":              5.0e21,  # aspirational "solid beam" target density
     "T_beam_target_K":          1640.0,  # aspirational target temperature
-    "plasma_temp_K":            7500.0,  # REAL glow temp of the built plasma channel
+    "plasma_temp_K":            7500.0,  # effective radiating glow-envelope temperature (distinct from 8000 K arc-core scaling input)
     "T_amb_K":                   300.0,
-    "emissivity":                 0.80,
-    "supercap_energy_wh":         60.0,  # the bank the 3-lb hilt can actually
-                                          # carry: 60 Wh Li-ion/supercap hybrid
-                                          # (231 g @ 260 Wh/kg) -- was 300 Wh,
-                                          # which was ~1.15 kg of cells and
-                                          # silently broke the mass spec
+    "emissivity":                 0.80,  # legacy fallback
+    "combustor_emissivity":       0.80,  # hot emitter/crucible surface scenario
+    "blade_emissivity_upper":     0.80,  # conservative upper envelope; a thin arc is not a true blackbody
+    "energy_bank_wh":             60.0,  # the Li-ion energy bank the 3-lb hilt can carry
+                                          # (231 g @ 260 Wh/kg); not a supercapacitor
+    "supercap_energy_wh":     60.0,  # legacy alias for energy_bank_wh in the photonic hilt
     "chem_chamber_temp_k":     3800.0,  # combustion/refractory emitter temp (real: >3000-5000K range)
-    "chem_heat_of_combustion_j_kg": 31.0e6,  # Al + O2 metal-powder combustion, real ~31 MJ/kg
-    "chem_eta_photon":            0.25,  # chemical->photon conversion (note's 20-30% range; optimistic)
+    "chem_heat_of_combustion_j_kg": 16.4e6,  # per kg stoichiometric Al+O2 MIX (31 MJ/kg Al x 52.9 wt% Al)
+    "chem_blackbody_rad_eff":     0.25,  # chemical energy -> total blackbody radiation (optimistic furnace coupling)
+    "chem_pump_to_coherent_eff":  0.02,  # broadband pump -> coherent 800 nm laser photons (optimistic pumped-gain coupling)
     "cavity_mirror_R":         0.99999,  # supermirror reflectivity (real: cavity ring-down-class)
     "shutter_open_s":             1e-9,  # fast PhC/MEMS shutter opening time (optimistic, ns-class)
+    "cavity_charge_lifetimes":    1.0,   # charge to 63% per dump: enough peak margin, above flicker fusion
     "slow_light_factor":          50.0,  # real PhC slow-light group-index enhancement (lit. range 10-100x)
     "plasma_recomb_time_s":       5e-6,  # order-of-magnitude weakly-ionized-air recombination time
-    "human_flicker_fusion_hz":    50.0,  # real physiological constant: below this, pulsing looks like flicker
+    "human_flicker_fusion_hz":    50.0,  # approximate lower-end flicker-fusion threshold; varies with luminance/person
+    "duty_cycle_rate_hz":        120.0,  # design margin above flicker fusion rather than operating at the threshold
     "k_graphene_w_mk":          3000.0,
     "k_aerogel_w_mk":            0.020,   # (legacy silica aerogel figure)
     "k_ti_hfc_w_mk":              15.0,   # (legacy -- cut-test material entry)
     "pack_wh_per_kg":            260.0,   # Li-ion NMC pack-level specific energy
+    "pack_wh_per_l":             700.0,   # aggressive but real pack-level volumetric energy
     "hilt_mass_target_kg":       1.361,   # the 3.0 lb hilt spec, hard ceiling
     "grip_skin_limit_k":         318.0,   # 45 C -- safe indefinite bare-hand
                                           # contact (ISO 13732-1 composites)
@@ -386,6 +419,8 @@ PHYS = {
     "rho_ceramic_fiber":        128.0,
     "rho_mli_kg_m3":             90.0,    # foil+spacer assembled density
     "rho_hfc_kg_m3":          12700.0,
+    "cp_hfc_j_kgk":            400.0,    # order-of-magnitude high-temperature HfC heat capacity
+    "cp_shell_j_kgk":          1000.0,   # PEEK/CF composite order-of-magnitude heat capacity
     "rho_graphene_kg_m3":       2100.0,
     "k_cone_w_mk":             160.0,    # AlN (polycrystalline Al-nitride)
     "rho_cone_kg_m3":         3260.0,    #   heat-director cone wall
@@ -399,14 +434,15 @@ PHYS = {
     "fusion_reactor_mass_kg":     0.18,   # 180g reactor (minuscule, fightable)
     "fusion_reactor_volume_cm3":  12.0,   # ~12 cm^3 (fits in the pommel base)
     "fusion_neutron_fraction":    0.0,    # aneutronic: essentially zero neutrons
-    "fusion_active_cooling_w":   700.0,   # fusion-powered Peltier arrays in engine bay (W)
+    "fusion_active_cooling_w":   700.0,   # ASSUMED what-if only: fusion-powered Peltier arrays
+    "regen_dock_power_w":       1000.0,   # external bench/dock power for molten-salt reactant regeneration
     # --- ENHANCED BINDING (stronger by every means) ------------------------
-    "kerr_enhanced_n2_m2_per_w":  3e-8,   # engineered Kerr/Rydberg medium (1000x air)
+    "kerr_enhanced_n2_m2_per_w":  3e-8,   # speculative effective Kerr coefficient; cryogenic/resonant only
     "rydberg_blockade_density_m3": 1e20,  # Rydberg blockade enhances photon-photon binding
     "magnetic_assist_t":          2.0,    # axial magnetic field (Tesla) for extra confinement
-    "oam_confinement_factor":     9.0,    # l^2 centrifugal barrier from OAM (l=3)
-    "phc_confinement_factor":     100.0,  # photonic crystal band-edge confinement enhancement
-    "oam_topological_charge":     3,      # triple-helix blade (l=3 OAM mode)
+    "oam_confinement_factor":     9.0,    # HYPOTHETICAL envelope multiplier; OAM is not demonstrated confinement
+    "phc_confinement_factor":     100.0,  # HYPOTHETICAL envelope multiplier, not demonstrated photon binding
+    "oam_topological_charge":     3,      # l=3 optical-vortex phase design (not a solid corkscrew)
     "oam_pitch_ratio":            1.0,    # spiral pitch = 1x blade diameter
     "hilt_spiral_arms":           3,      # glass spiral arms in the hilt housing
     "hilt_spiral_glass_n":        1.52,   # borosilicate glass index for the spiral housing
@@ -414,7 +450,9 @@ PHYS = {
     "gauntlet_thickness_mm":      3.35,   # total fabric stack (rendered wrap)
     "gauntlet_k_w_mk":            0.012,  # effective k of the 4-ply stack
     "gauntlet_emissivity":        0.05,   # aluminized PBI outer shell
-    "gauntlet_active_cooling_w":  50.0,   # optional Peltier micro-cooler band
+    "glove_outer_degrade_k":      823.0,  # conservative PBI/aluminized-face degradation onset
+    "gauntlet_active_cooling_w":   0.0,   # baseline off: a 50 W TEC's hot side cannot be rejected by a thin glove
+    "gauntlet_active_cooling_optional_w": 50.0,  # what-if TEC cold-side load used for rejection audit
     "glove_liner_gsm":            0.120,  # kg/m2 Nomex/aramid knit liner
     "glove_barrier_gsm":          0.045,  # kg/m2 PTFE moisture barrier
     "glove_aerogel_gsm":          0.220,  # kg/m2 aerogel-felt batt
@@ -429,15 +467,14 @@ PHYS = {
     "hfc_melting_k":            4200.0,  # ~3950 C, real HfC melting point
     "eps_mli_shield":            0.03,   # aluminized-foil emissivity (real)
     "eps_surface":                0.9,   # generic non-shield surface emissivity
-    "heat_pipe_capture_frac":    0.92,   # fraction of waste heat the pipes intercept
-    "buffer_mass_kg":            0.25,   # graphene/diamond carbon-foam buffer
-                                          # (was 2.5 kg -- itself nearly 2x the
-                                          # whole 3-lb spec; honest finding of
-                                          # the sweep: under 3 lb the burn is
-                                          # buffer-limited to ~2.7 s pulses,
-                                          # i.e. duty-cycled operation)
-    "buffer_cp_j_kgk":          700.0,   # specific heat, graphite/diamond composite
-    "buffer_delta_t_max_k":     600.0,   # carbon-foam buffer inside the HfC-
+    "heat_pipe_capture_frac":    0.92,   # geometric interception goal, NOT guaranteed transport capacity
+    "heat_pipe_capacity_each_w": 250.0,  # optimistic 3 mm short alkali-metal pipe, scaled from literature
+    "buffer_mass_kg":            0.25,   # machined alumina-ceramic buffer; carbon
+                                          # foam could not physically fit the bay
+    "buffer_cp_j_kgk":          880.0,   # alumina ceramic specific heat (room/high-temp ballpark)
+    "buffer_density_kg_m3":    3970.0,   # dense alumina: high volumetric heat capacity
+    "buffer_material":     "alumina ceramic",
+    "buffer_delta_t_max_k":     600.0,   # refractory buffer inside the HfC-
                                           # lined bay tolerates 300->900 K
                                           # (was 300 K conservative)
     "radiator_h_conv_w_m2k":     10.0,   # natural-convection coefficient, still air
@@ -508,7 +545,8 @@ PHYS = {
     "eit_gamma_hz":               5.0e6,  # excited-state linewidth (Hz)
     "eit_control_rabi_hz":        1.0e6,  # control-field Rabi frequency while the gate crawls
     "eit_dopant_density_m3":      9.4e24, # 0.05 at.% Pr in Y2SiO5 -> stored-excitation density ceiling
-    "eit_write_efficiency":       0.50,   # realistic write/store efficiency (real demos: 0.3-0.9)
+    "eit_write_efficiency":       0.50,   # input/output memory efficiency (not a density capacity factor)
+    "eit_max_spin_excitation_frac": 0.01, # optimistic linear spin-wave excitation fraction (collective-memory ceiling)
     "eit_storage_demo_s":        60.0,    # DEMONSTRATED stopped-light storage time (Heinze 2013)
     "eit_storage_design_s":       1.0e-3, # storage window assumed for the piston budget
     # (4) DIRECTED FLOW -- the alternative one-way element, for comparison.
@@ -538,6 +576,7 @@ PHYS = {
     "eit_od_max":              1000.0,   # best demonstrated ensemble optical depth (Hsiao 2018, cold Rb)
     "eit_spin_t2_s":          21600.0,   # 6 h nuclear-spin coherence in Eu:Y2SiO5 (Zhong 2015) -- the ceiling
     "eit_control_extinction_db": 100.0,  # two cascaded AOMs, real (60 dB each, ~100 dB usable)
+    "piston_channel_margin":     2.0,   # keep each parallel PhC/EIT channel below half saturation
     "host_ion_mass_amu":         88.9,   # yttrium, the Y2SiO5 host cation
     "host_debye_temp_k":        400.0,   # host Debye temperature -> zero-point displacement
     "phc_loss_db_cm_best":        1.0,   # best-reported low-loss PhC W1 propagation loss
@@ -565,6 +604,7 @@ PHYS = {
     "seed_blade_od":             100.0,  # optical depth wanted along the blade
     "seed_blade_pulse_s":          1.0,  # signal pulse length in the seeded column
     "seed_vapour_temp_k":        400.0,  # a WARM (not hot) seeded vapour -- the honest best case
+    "seed_collision_sigma_m2":   1e-18,  # order-of-magnitude neutral-neutral kinetic cross-section
 
     # --- MATERIAL-CUTTING PHYSICS (see MATERIALS below) --------------------
     "cut_view_factor":            1.0,   # geometric coupling of plasma flux into the kerf
@@ -578,7 +618,7 @@ PHYS = {
     # second energised blade by the Ampere force between parallel currents.
     "arc_blade_dia_mm":          8.0,    # arc channel diameter (thinner than the 30 mm show blade)
     "arc_plasma_density_m3":     1.0e22, # dense arc plasma number density
-    "arc_plasma_temp_k":         8000.0, # arc core temperature
+    "arc_plasma_temp_k":         8000.0, # arc-core scaling temperature; distinct from 7500 K effective radiating envelope
     "arc_field_gradient_v_m":    1200.0, # high-current free-burning air-arc voltage gradient
     "clash_force_target_n":      50.0,   # a firm, felt blade-to-blade clash
     "clash_contact_len_m":       0.20,   # length of blade overlap during a clash
@@ -620,10 +660,11 @@ PHYS = {
     "pb11_energy_mev":            8.7,   # p + 11B -> 3 alpha + 8.7 MeV (real, aneutronic)
     "fifty_bmg_energy_j":     18000.0,   # muzzle energy of a .50 BMG round (upper practical)
     "blaster_shots_target":       2.0,   # "2x .50 BMG combined" -> 36 kJ delivered
-    "blaster_conv_eff":          0.40,   # UPGRADED photonic crystal X-ray->visible + collection (was 0.30)
+    "blaster_conv_eff":          0.40,   # assumed photonic crystal X-ray->visible + collection efficiency scenario
     "blaster_pulse_s":         0.17e-9,  # delivered pulse duration
     "blaster_aperture_mm":      50.8,    # 2-inch exit aperture (sets diffraction divergence)
-    "blaster_focal_spot_mm":     3.0,    # UPGRADED tighter focal spot on target (was 5 mm)
+    "blaster_wavelength_nm":   500.0,    # visible down-converted pulse used consistently in OAM/diffraction
+    "blaster_focal_spot_mm":     3.0,    # assumed focal spot scenario (not optimized here)
     "blaster_range_m":          30.0,    # engagement range for the divergence check
     "blaster_mass_kg":           1.0,    # pistol form factor
     "ablation_threshold_j_cm2":  5.0,    # ~metal laser-ablation threshold (real, few J/cm^2)
@@ -649,8 +690,8 @@ PHYS = {
     "blaster_ins_wall_mm":       2.0,    # receiver sleeve shell gauge
 
     # --- optimisation targets (the "upgrade") ------------------------------
-    "target_solid_pct":        100.0,    # optimise the blade to at least this 'solid %'
-    "min_runtime_s":             5.0,     # keep the self-contained window >= this (constraint)
+    "target_solid_pct":        100.0,    # legacy tactile-pressure reference target; not physical solidity
+    "min_runtime_s":             5.0,     # runtime-arithmetic constraint in the scaling study
 
     # --- FULL-SYSTEM "solve every barrier" model (assume massive parallel R&D)
     # Each workaround is modelled with real physics that computes what it would
@@ -662,7 +703,6 @@ PHYS = {
     "hilt_fuel_kg":              1.5,    # metal fuel a large hilt can carry
     "backpack_fuel_kg":         12.0,    # backpack fuel load
     "dense_photon_target_m3":    1.0e22, # maximised photon density target (Barrier 1)
-    "blade_standoff_m":          0.5,    # blade-to-hand distance for the radiant-flux check
     "sheath_forward_frac":       0.70,   # dielectric sheath re-vectors this fraction of radiation forward
     "system_search_iters":     20000,    # parameter-space search (stand-in for the 10M-agent loop)
 }
@@ -873,6 +913,7 @@ class Mesh:
         self.spin = spin
         self.alpha = alpha
         self._prep = False          # lazily-built render caches (see _prepare)
+        self._wv_static = None      # cached verts+pivot for non-spinning meshes
 
     def _prepare(self):
         """One-time per-mesh render caches.
@@ -913,23 +954,27 @@ class Mesh:
         self._prep = True
 
     def world_verts(self, angle=0.0):
-        v = self.verts
-        if self.spin:
-            v = v @ rot_z(angle * self.spin).T
-        return v + self.pivot
+        if not self.spin:
+            # static mesh: verts + pivot is invariant -- compute once (this is
+            # the per-frame hot path; returning the cached array is safe
+            # because render() never mutates it)
+            if self._wv_static is None:
+                self._wv_static = np.asarray(self.verts, dtype=float) + self.pivot
+            return self._wv_static
+        return np.asarray(self.verts, dtype=float) @ rot_z(angle * self.spin).T + self.pivot
 
 
 # ---- primitive builders (all local axis = Z unless noted) ------------------
 
 def _solid_cylinder(r, z0, z1, seg=28):
     seg = max(6, int(seg))
-    verts, faces = [], []
     ang = np.linspace(0, 2 * np.pi, seg, endpoint=False)
-    for z in (z0, z1):
-        for a in ang:
-            verts.append((r * math.cos(a), r * math.sin(a), z))
-    c0 = len(verts); verts.append((0, 0, z0))
-    c1 = len(verts); verts.append((0, 0, z1))
+    ca, sa = np.cos(ang), np.sin(ang)
+    ring0 = np.column_stack((r * ca, r * sa, np.full(seg, z0)))
+    ring1 = np.column_stack((r * ca, r * sa, np.full(seg, z1)))
+    verts = np.vstack((ring0, ring1, ((0.0, 0.0, z0), (0.0, 0.0, z1)))).tolist()
+    c0, c1 = 2 * seg, 2 * seg + 1
+    faces = []
     for i in range(seg):
         a, b = i, (i + 1) % seg
         faces.append((a, b, seg + b, seg + a))
@@ -941,13 +986,14 @@ def _solid_cylinder(r, z0, z1, seg=28):
 def _annulus(r_out, r_in, z0, z1, seg=32):
     """Hollow tube closed at both axial ends (outer wall, inner wall, 2 caps)."""
     seg = max(6, int(seg))
-    verts, faces = [], []
     ang = np.linspace(0, 2 * np.pi, seg, endpoint=False)
+    ca, sa = np.cos(ang), np.sin(ang)
+    rings = []
     for z in (z0, z1):
-        for a in ang:
-            verts.append((r_out * math.cos(a), r_out * math.sin(a), z))
-        for a in ang:
-            verts.append((r_in * math.cos(a), r_in * math.sin(a), z))
+        rings.append(np.column_stack((r_out * ca, r_out * sa, np.full(seg, z))))
+        rings.append(np.column_stack((r_in * ca, r_in * sa, np.full(seg, z))))
+    verts = np.vstack(rings).tolist()
+    faces = []
 
     def oo(layer, i): return layer * (2 * seg) + (i % seg)
     def ii(layer, i): return layer * (2 * seg) + seg + (i % seg)
@@ -995,13 +1041,13 @@ def _sphere(r, seg=12):
 
 def _cone(r0, r1, z0, z1, seg=24):
     seg = max(6, int(seg))
-    verts, faces = [], []
     ang = np.linspace(0, 2 * np.pi, seg, endpoint=False)
-    for r, z in ((r0, z0), (r1, z1)):
-        for a in ang:
-            verts.append((r * math.cos(a), r * math.sin(a), z))
-    c0 = len(verts); verts.append((0, 0, z0))
-    c1 = len(verts); verts.append((0, 0, z1))
+    ca, sa = np.cos(ang), np.sin(ang)
+    ring0 = np.column_stack((r0 * ca, r0 * sa, np.full(seg, z0)))
+    ring1 = np.column_stack((r1 * ca, r1 * sa, np.full(seg, z1)))
+    verts = np.vstack((ring0, ring1, ((0.0, 0.0, z0), (0.0, 0.0, z1)))).tolist()
+    c0, c1 = 2 * seg, 2 * seg + 1
+    faces = []
     for i in range(seg):
         a, b = i, (i + 1) % seg
         faces.append((a, b, seg + b, seg + a))
@@ -1117,15 +1163,92 @@ def column_intensity(power_w, diameter_m):
     return power_w / (math.pi * r ** 2)
 
 
-def breakdown_margin(intensity_w_m2, threshold_lo=1e9, threshold_hi=1e11):
-    """How far intensity is from the real air-optical-breakdown band
-    (~1e9-1e11 W/m^2). Returns (below_threshold: bool, ratio_to_lo)."""
+def air_breakdown_band_w_m2(pulse_s=1e-9):
+    """Approximate atmospheric-air laser-breakdown band in SI units.
+
+    Literature thresholds are usually tabulated as ~1e10-1e11 W/cm^2 for
+    nanosecond near-IR pulses, with shorter pulses higher (often scaling
+    roughly as inverse square-root pulse duration). Converted correctly,
+    that is ~1e14-1e15 W/m^2 at 1 ns -- not 1e9-1e11 W/m^2. The exact value
+    depends strongly on wavelength, focal volume, seed electrons, humidity,
+    pressure and pulse shape, so this is a band rather than a false precise
+    threshold."""
+    if not math.isfinite(pulse_s):
+        raise ValueError("pulse_s must be finite; the inverse-sqrt scaling is a pulsed-regime model, not CW")
+    pulse_s = max(float(pulse_s), 1e-15)
+    scale = math.sqrt(1e-9 / pulse_s)
+    return 1e10 * 1e4 * scale, 1e11 * 1e4 * scale
+
+
+def breakdown_margin(intensity_w_m2, threshold_lo=None, threshold_hi=None,
+                     pulse_s=1e-9):
+    """How far intensity is from the air-optical-breakdown band.
+    Returns (below_threshold: bool, ratio_to_lo)."""
+    lo, hi = air_breakdown_band_w_m2(pulse_s)
+    threshold_lo = lo if threshold_lo is None else threshold_lo
+    threshold_hi = hi if threshold_hi is None else threshold_hi
+    if threshold_hi < threshold_lo:
+        raise ValueError("breakdown threshold band is inverted")
     return intensity_w_m2 < threshold_lo, intensity_w_m2 / threshold_lo
 
 
 def blackbody_radiative_power(temp_k, area_m2, emissivity, t_amb_k=300.0):
-    """Stefan-Boltzmann radiated power: P = eps * sigma * A * (T^4 - Tamb^4)."""
-    return emissivity * SIGMA_SB * area_m2 * (temp_k ** 4 - t_amb_k ** 4)
+    """Stefan-Boltzmann radiated power: P = eps * sigma * A * (T^4 - Tamb^4).
+    T^4 is evaluated as (T^2)^2 with multiplication so absurdly large finite
+    inputs saturate to inf (the correct mathematical limit) instead of raising
+    OverflowError."""
+    t2 = temp_k * temp_k
+    ta2 = t_amb_k * t_amb_k
+    return emissivity * SIGMA_SB * area_m2 * (t2 * t2 - ta2 * ta2)
+
+
+def planck_spectral_exitance_w_m2_m(temp_k, wavelength_m):
+    """Blackbody spectral exitance per unit wavelength, W/(m^2 m):
+    M_lambda = 2 pi h c^2 / lambda^5 / (exp(hc/lambda kT)-1)."""
+    if temp_k <= 0 or wavelength_m <= 0:
+        return 0.0
+    if not (math.isfinite(temp_k) and math.isfinite(wavelength_m)):
+        raise ValueError("Planck exitance requires finite positive temperature and wavelength")
+    denom = wavelength_m * KB * temp_k
+    if denom == 0.0:
+        return 0.0   # float64 underflow: x is effectively infinite, no emission
+    x = h * c / denom
+    if x > 700.0:
+        return 0.0
+    return (2.0 * math.pi * h * c ** 2 / wavelength_m ** 5) / math.expm1(x)
+
+
+def blackbody_band_fraction(temp_k, wavelength_m, bandwidth_m):
+    """Approximate fraction of total blackbody exitance in a narrow wavelength
+    band around wavelength_m (first-order Planck-bin estimate)."""
+    if bandwidth_m <= 0:
+        return 0.0
+    t2 = temp_k * temp_k
+    total = SIGMA_SB * t2 * t2
+    if total <= 0:
+        return 0.0
+    if not math.isfinite(total):
+        return 0.0   # T -> infinity limit: any fixed band holds a vanishing fraction
+    return planck_spectral_exitance_w_m2_m(temp_k, wavelength_m) * bandwidth_m / total
+
+
+def cavity_linewidth_hz(round_trip_length_m, reflectivity):
+    """Cold-cavity power linewidth ~ FSR/finesse for a high-finesse cavity."""
+    if round_trip_length_m <= 0:
+        return float("inf")
+    fsr = c / round_trip_length_m
+    return fsr / cavity_finesse(reflectivity)
+
+
+def cavity_direct_blackbody_fraction(temp_k, wavelength_m, round_trip_length_m, reflectivity):
+    """Spectral fraction of blackbody output inside one cold-cavity linewidth.
+    This is only an upper bound on direct coupling: spatial-mode overlap,
+    polarization, angular etendue and frequency stability reduce it further.
+    Even this generous spectral ceiling is tiny, which is why a blackbody
+    cannot usefully feed a passive high-finesse cavity without gain/conversion."""
+    dnu = cavity_linewidth_hz(round_trip_length_m, reflectivity)
+    dlambda = wavelength_m ** 2 * dnu / c
+    return blackbody_band_fraction(temp_k, wavelength_m, dlambda)
 
 
 def cylinder_surface_area(length_m, diameter_m):
@@ -1157,10 +1280,21 @@ def chem_emitter_optical_power_w(temp_k, area_m2, emissivity):
     return blackbody_radiative_power(temp_k, area_m2, emissivity, PHYS["T_amb_K"])
 
 
+def chem_overall_photon_efficiency():
+    """Overall chemical-energy -> coherent-cavity-photon efficiency: total
+    blackbody-radiation coupling multiplied by the pumped-gain conversion."""
+    return PHYS["chem_blackbody_rad_eff"] * PHYS["chem_pump_to_coherent_eff"]
+
+
 def chem_fuel_flow_kg_s(p_optical_w, eta_photon, heat_of_combustion_j_kg):
     """Reactant mass flow needed to sustain a given optical output power at a
-    given chemical->photon conversion efficiency and fuel energy density."""
-    return p_optical_w / (eta_photon * heat_of_combustion_j_kg)
+    given chemical->photon conversion efficiency and fuel energy density.
+    Zero or negative conversion efficiency means no finite fuel flow can
+    sustain the output: the correct limit is infinite."""
+    denom = eta_photon * heat_of_combustion_j_kg
+    if denom <= 0:
+        return float("inf")
+    return p_optical_w / denom
 
 
 def reactant_runtime_s(total_reactant_kg, fuel_flow_kg_s):
@@ -1173,6 +1307,10 @@ def cavity_finesse(reflectivity):
     """Fabry-Perot finesse F = pi*sqrt(R)/(1-R) -- standard cavity-QED result,
     the same math behind LIGO's arm cavities and cavity-dumped lasers."""
     r = reflectivity
+    if not math.isfinite(r) or r < 0.0 or r > 1.0:
+        raise ValueError(f"reflectivity must lie in [0, 1], got {reflectivity!r}")
+    if r == 1.0:
+        return float("inf")
     return math.pi * math.sqrt(r) / (1.0 - r)
 
 
@@ -1183,18 +1321,39 @@ def helix_path_length_m(coil_diameter_m, turns, pitch_m):
 
 
 def cavity_photon_lifetime_s(round_trip_length_m, reflectivity):
-    """Photon storage time in a lossy ring cavity: tau = -L/(c ln R)."""
+    """Photon storage time in a lossy ring cavity: tau = -L/(c ln R).
+    R = 1 is a lossless cavity (infinite lifetime); R outside (0, 1] is
+    unphysical."""
+    if not math.isfinite(reflectivity) or reflectivity <= 0.0 or reflectivity > 1.0:
+        raise ValueError(f"reflectivity must lie in (0, 1], got {reflectivity!r}")
+    if reflectivity == 1.0:
+        return float("inf")
     return -round_trip_length_m / (c * math.log(reflectivity))
 
 
-def slow_light_lifetime_s(tau_intrinsic_s, slow_light_factor):
-    """A real, SEPARATE effect from mirror finesse: an inline photonic-crystal
-    slow-light waveguide segment reduces the group velocity (v_g = c/n_g),
-    so the SAME physical cavity holds circulating light for longer -- this is
-    the 'hold slowed light... via the photonic crystal' mechanism, and it is
-    real (demonstrated group-index enhancements of ~10-100x in PhC line-
-    defect waveguides), distinct from and multiplicative with mirror finesse."""
+def slow_light_lifetime_s(tau_intrinsic_s, slow_light_factor,
+                          slow_length_m=None, round_trip_length_m=None):
+    """Effective photon lifetime with an inline slow-light PhC segment.
+
+    A group-index enhancement applies only over the physical length of the
+    slow-light waveguide. Multiplying the entire cavity lifetime by n_g would
+    incorrectly pretend that the whole 0.47 m folded cavity is slow-light
+    material. If the segment/round-trip lengths are supplied, the correct
+    first-order effective delay multiplier is
+    1 + (n_g - 1) * L_slow/L_round. The two-argument form is retained for
+    callers that explicitly mean a uniformly slow-light cavity."""
+    if slow_length_m is not None and round_trip_length_m is not None and round_trip_length_m > 0:
+        fill = max(0.0, min(1.0, slow_length_m / round_trip_length_m))
+        return tau_intrinsic_s * (1.0 + (slow_light_factor - 1.0) * fill)
     return tau_intrinsic_s * slow_light_factor
+
+
+def slow_light_effective_factor(slow_light_factor, slow_length_m, round_trip_length_m):
+    """Length-weighted cavity-delay multiplier for an inline slow-light segment."""
+    if round_trip_length_m <= 0:
+        return 1.0
+    fill = max(0.0, min(1.0, slow_length_m / round_trip_length_m))
+    return 1.0 + (slow_light_factor - 1.0) * fill
 
 
 def cavity_dump_energy_j(p_in_w, tau_eff_s):
@@ -1219,9 +1378,19 @@ def cavity_dump_peak_power_w(stored_energy_j, shutter_open_s):
 
 
 def charge_time_s(tau_eff_s, n_lifetimes=3.0):
-    """Time to reach ~95% of steady-state charge (1 - e^-3 ~= 0.95): sets how
-    often the engine can re-arm the shutter for another dump."""
+    """Time spent charging before each dump. The default three lifetimes is
+    the usual ~95%-full convention, but the engine report chooses the shorter
+    PHYS['cavity_charge_lifetimes'] duty point because the eye notices
+    sub-flicker-fusion pulsing; even this shorter charge does not close the
+    full-column air-breakdown deficit."""
     return n_lifetimes * tau_eff_s
+
+
+def cavity_charge_fill_fraction(charge_s, tau_eff_s):
+    """Exponential charge fraction 1-exp(-t/tau) reached before the dump."""
+    if tau_eff_s <= 0:
+        return 0.0
+    return 1.0 - math.exp(-max(0.0, charge_s) / tau_eff_s)
 
 
 def repetition_rate_hz(charge_time_s_value):
@@ -1286,10 +1455,11 @@ def thermally_limited_runtime_s(buffer_capacity_j, net_heat_w):
 
 
 def blade_power_budget(length_m, diameter_m, temp_k, emissivity):
-    """The core honesty check on the 'grounded' blade: how much continuous
-    power is needed just to replace the radiative loss of a glowing channel of
-    this size/temperature, versus what a handheld diode laser + supercap bank
-    can actually deliver."""
+    """The core honesty check on the 'grounded' blade: the continuous power
+    needed to replace radiative loss if the glowing channel radiates like the
+    assumed-emissivity blackbody surface. A thin real arc is optically thinner
+    and radiates less; this is a conservative upper bound, not a precise arc
+    radiation transport solve."""
     area = cylinder_surface_area(length_m, diameter_m)
     p_rad = blackbody_radiative_power(temp_k, area, emissivity, PHYS["T_amb_K"])
     return p_rad, area
@@ -1324,16 +1494,22 @@ def laser_power_budget():
 def slow_light_group_velocity(n_group):
     """v_g = c / n_g. A photonic-crystal / EIT slow-light segment with group
     index n_g slows the light and (below) proportionally raises its effective
-    mass. Real: group indices of 10-100+ are routine, ~10^6-10^7 in atomic EIT."""
+    mass. Real: group indices of 10-100+ are routine, ~10^6-10^7 in atomic EIT.
+    Negative group indices occur in anomalous dispersion; n_g = 0 is the
+    infinite-velocity limit."""
+    if n_group == 0.0:
+        return float("inf")
     return c / n_group
 
 
 def effective_photon_mass_kg(wavelength_m, n_group):
-    """A slowed photon in a medium/waveguide behaves like a massive particle
-    with m ~ (hbar*omega/c^2) * n_g. Setting hbar*omega = E_photon, this is
-    m = (E_photon / c^2) * n_g -- the mass GROWS with the group index, i.e.
-    the more you slow the light the 'heavier' (more inertial) it becomes.
-    This is the literal, quantitative meaning of 'after they are slowed'."""
+    """Heuristic inertial scale sometimes used in back-of-envelope slow-light
+    estimates, (E_photon/c^2) * n_g. This is NOT the polariton effective mass:
+    the physical effective mass is set by the curvature of the specific
+    dispersion relation, and slow group velocity by itself does not imply a
+    proportionally heavier particle. The binding report therefore treats this
+    only as a comparison heuristic and uses the explicitly tagged aspirational
+    PHYS['m_eff_kg'] for its Bose-fluid estimates."""
     e_ph = photon_energy_j(wavelength_m)
     return (e_ph / c ** 2) * n_group
 
@@ -1753,14 +1929,19 @@ def dark_state_mixing_angle_deg(v_g_m_s):
     return math.degrees(math.acos(math.sqrt(cos2))), cos2
 
 
-def stored_photon_density_m3(dopant_density_m3=None, write_efficiency=None):
-    """Ceiling on how densely light can be parked: one stored excitation per
-    dopant ion, times the realistic write efficiency. For 0.05 at.% Pr in
-    Y2SiO5 this is ~5e24 m^-3 -- which lands INSIDE the 1e20-1e25 m^-3
-    'solid light' target band this project set for the beam."""
+def stored_photon_density_m3(dopant_density_m3=None, max_excitation_fraction=None):
+    """Optimistic collective-memory density ceiling.
+
+    Write/read efficiency is a coupling efficiency, not a storage-density
+    multiplier. In a collective EIT memory each stored photon is a spin-wave
+    excitation shared by many ions; the Holstein-Primakoff/linear-memory
+    picture requires the excited fraction of dopants to remain small. The
+    default 1% fraction is an optimistic upper envelope, not a demonstrated
+    dense memory operating point."""
     dopant_density_m3 = PHYS["eit_dopant_density_m3"] if dopant_density_m3 is None else dopant_density_m3
-    write_efficiency = PHYS["eit_write_efficiency"] if write_efficiency is None else write_efficiency
-    return dopant_density_m3 * write_efficiency
+    frac = (PHYS["eit_max_spin_excitation_frac"]
+            if max_excitation_fraction is None else max_excitation_fraction)
+    return dopant_density_m3 * frac
 
 
 def containment_density_ceiling_m3(barrier_j, mu_j, n_ref_m3):
@@ -1797,8 +1978,11 @@ def piston_flux_for_front_speed(v_front_m_s, n_packed_m3, area_m2):
 
 
 def photon_gas_pressure_pa(n_m3, wavelength_m=None):
-    """Radiation pressure of a confined (isotropic) photon gas, P = u/3 with
-    u = n * E_photon. This is the 'solidness' the held column actually has."""
+    """Isotropic radiation-pressure equivalent of a photon population, P = u/3.
+    This is only an energy-density reference. A stored dark-state polariton or
+    spin wave is not a simple isotropic photon gas, and even a real photon gas
+    has no static shear strength; this number must never be equated with being
+    solid or able to parry."""
     wavelength_m = PHYS["wavelength_nm"] * NM if wavelength_m is None else wavelength_m
     return n_m3 * photon_energy_j(wavelength_m) / 3.0
 
@@ -1906,6 +2090,10 @@ def photon_buffer_report(pump_power_w=None):
         limits_agree=abs(opt["n_g_adiabatic"] - opt["n_g_disorder"]) / n_g_max < 1e-3,
         v_g_taper_m_s=v_g_taper, v_g_taper_frac_c=v_g_taper / c,
         compression=compression, taper_loss_db=taper_loss_db, adiabaticity=adiab,
+        taper_model_scope=("conservative first-order local adiabatic/disorder screen; "
+                           "not a full coupled-mode inverse taper design"),
+        disorder_loss_is_upper_bound=True,
+        disorder_scaling_extrapolated=True,
         crystal_alone_stops=(n_g_max > 1e6),
         # stop + hold
         store_len_um=store_len * 1e6, mode_area_m2=area, mode_area_um2=area * 1e12,
@@ -1916,8 +2104,19 @@ def photon_buffer_report(pump_power_w=None):
         barrier_j=barrier_j, barrier_ev=barrier_j / ECHARGE,
         mu_j=mu, barrier_over_mu=barrier_over_mu, contained=(barrier_over_mu > 1.0),
         n_store_cap_m3=n_store_cap, n_spill_m3=n_spill, n_held_m3=n_held, held_by=held_by,
-        in_solid_band=(1e20 <= n_held <= 1e25),
-        gas_pressure_pa=p_gas, solid_pct_buffer=solid_pct_buffer,
+        spin_excitation_fraction_limit=PHYS["eit_max_spin_excitation_frac"],
+        effective_spin_excitation_fraction=(n_held / PHYS["eit_dopant_density_m3"]),
+        storage_density_is_optimistic_upper_envelope=True,
+        memory_write_efficiency=PHYS["eit_write_efficiency"],
+        in_solid_band=(1e20 <= n_held <= 1e25),  # legacy key; density band only
+        density_in_target_band=(1e20 <= n_held <= 1e25),
+        density_band_does_not_imply_solid=True,
+        gas_pressure_pa=p_gas, solid_pct_buffer=solid_pct_buffer,  # legacy reference-scale keys
+        radiation_pressure_equivalent_pa=p_gas,
+        solid_pct_reference=solid_pct_buffer,
+        pressure_is_not_shear_strength=True,
+        solidness_metric_physical=False,
+        static_shear_strength_pa=0.0,
         n_stored_photons=n_stored_photons, e_stored_j=e_stored_j,
         # piston
         pump_power_w=pump_power_w, flux_pump_per_s=flux_pump,
@@ -1964,10 +2163,10 @@ def photon_buffer_report(pump_power_w=None):
 #      divided by the extinction ratio. That is the honest "how close to zero":
 #      an engineering number traceable to a component spec.
 #
-#   3. There is a FLOOR below which the question dissolves. The excitation is
-#      carried by host ions whose own positions are only defined to their
-#      zero-point spread (a few picometres). Once the residual drift over the
-#      whole hold is smaller than that, "more stationary" means nothing.
+#   3. Host-ion zero-point vibration is only a reference scale, not a floor on
+#      the collective spin wave's position. The real floor is set by switch
+#      leakage, decoherence, material imperfections and thermal motion -- harder
+#      limits that this optimistic composite model does not claim to overcome.
 
 def eit_transparency_bandwidth_hz(rabi_hz=None, gamma_hz=None, optical_depth=None):
     """Width of the EIT transparency window, dw = Omega_c^2 / (Gamma sqrt(OD))
@@ -1981,8 +2180,8 @@ def eit_transparency_bandwidth_hz(rabi_hz=None, gamma_hz=None, optical_depth=Non
 
 
 def eit_delay_bandwidth_product(optical_depth=None):
-    """tau_delay * dw_transparency = sqrt(OD), exactly -- the control-field
-    dependence cancels. This is THE limit on slow light: a pulse can be held
+    """tau_delay * dw_transparency = sqrt(OD) in angular-frequency units -- the
+    control-field dependence cancels. This is THE limit on slow light: a pulse can be held
     back by sqrt(OD) of its own length and no further, however weak the control
     beam. Everything about 'how slow' reduces to this one number."""
     od = PHYS["eit_optical_depth"] if optical_depth is None else optical_depth
@@ -1993,9 +2192,11 @@ def eit_min_group_velocity_m_s(store_len_m, signal_bandwidth_hz, optical_depth=N
     """The slowest a PROPAGATING dark-state polariton can go while its pulse
     still fits through the transparency window:
 
-        v_g,min = L * dw_signal / sqrt(OD)
+        v_g,min = L * (2 pi * f_signal) / sqrt(OD)
 
-    Note what this says: halve the signal bandwidth and you halve the velocity.
+    Here f_signal is in Hz and 2 pi f_signal is the angular spectral width used
+    by the EIT delay-bandwidth product. Note what this says: halve the signal
+    bandwidth and you halve the velocity.
     A pulse can be no longer than the medium can remember, so the coherence
     time -- not the laser -- sets how slow light can be made to crawl."""
     od = PHYS["eit_optical_depth"] if optical_depth is None else optical_depth
@@ -2026,13 +2227,14 @@ def residual_group_velocity_m_s(v_on_m_s, extinction_db=None):
 
 
 def zero_point_displacement_m(mass_amu=None, debye_temp_k=None):
-    """RMS zero-point displacement of a host lattice ion,
+    """RMS zero-point displacement scale of a host lattice ion,
     u = sqrt(hbar / (2 m w_D)) with w_D = k_B Theta_D / hbar.
 
-    This is the floor of the whole question. The stored excitation rides on
-    these ions, so its position is only defined to within u anyway (a few
-    picometres). A residual drift smaller than u is not 'more stationary' in
-    any measurable sense -- it is below the resolution of the concept."""
+    This is only a reference vibrational scale. It is NOT a fundamental floor
+    on the position of a collective dark-state spin wave: that position is a
+    coherence of many ions, not the mechanical position of one ion. Comparing
+    residual drift with u is illustrative; it must not be used to declare
+    stationary light 'below the resolution of the concept'."""
     mass_amu = PHYS["host_ion_mass_amu"] if mass_amu is None else mass_amu
     debye_temp_k = PHYS["host_debye_temp_k"] if debye_temp_k is None else debye_temp_k
     m = mass_amu * 1.66053906892e-27
@@ -2041,9 +2243,10 @@ def zero_point_displacement_m(mass_amu=None, debye_temp_k=None):
 
 
 def piston_quantum_floor_m_s(hold_time_s, n_packed_m3, area_m2):
-    """Slowest meaningful piston: one single photon arriving per hold time.
-    Below this the 'push' is not a flow at all, just an isolated quantum
-    event -- so this is where v_front = Phi/(nA) stops being a velocity."""
+    """Reference piston rate for one photon arriving per hold time. This is a
+    discreteness reference, not a quantum-mechanical floor: sub-single-photon
+    average rates remain meaningful statistically, while individual arrivals
+    are quantum events."""
     return piston_front_velocity_m_s(1.0 / hold_time_s, n_packed_m3, area_m2)
 
 
@@ -2104,15 +2307,17 @@ def zero_velocity_report():
 
     # --- the floor: below the host ions' own zero-point spread --------------
     u_zp = zero_point_displacement_m()
-    below_floor = drift_best < u_zp
-    floor_margin = u_zp / drift_best if drift_best > 0 else float("inf")
+    below_zp_reference = drift_best < u_zp
+    zp_reference_ratio = u_zp / drift_best if drift_best > 0 else float("inf")
+    stationary_to_store = drift_best < 1e-6 * store_len
 
-    # --- the piston, driven to its own quantum floor ------------------------
+    # --- the piston at its one-photon-per-hold reference rate ------------------------
     v_piston_floor = piston_quantum_floor_m_s(t_hold_max, buf["n_held_m3"], buf["mode_area_m2"])
     piston_advance_m = v_piston_floor * t_hold_max
 
     return dict(
         # crystal
+        store_len_m=store_len, store_len_um=store_len * 1e6,
         v_crystal_m_s=v_crystal, v_crystal_frac_c=v_crystal / c,
         n_g_crystal=buf["n_g_max"],
         v_crystal_best_m_s=v_crystal_best, n_g_crystal_best=best["n_g_max"],
@@ -2134,13 +2339,22 @@ def zero_velocity_report():
         drift_is_hold_independent=(abs(drift_invariant - drift_best) / drift_best < 1e-9),
         orders_below_c=math.log10(c / v_res_best) if v_res_best > 0 else float("inf"),
         # the floor
-        zero_point_m=u_zp, zero_point_pm=u_zp * 1e12,
-        below_zero_point_floor=below_floor, floor_margin=floor_margin,
+        zero_point_m=u_zp, zero_point_pm=u_zp * 1e12,  # legacy reference-scale keys
+        host_zero_point_reference_m=u_zp,
+        below_zero_point_floor=below_zp_reference,  # legacy alias; illustrative reference only
+        below_host_zero_point_reference=below_zp_reference,
+        floor_margin=zp_reference_ratio,  # legacy alias; illustrative reference only
+        host_zero_point_ratio=zp_reference_ratio,
+        stationary_to_store_length=stationary_to_store,
         # piston
         v_piston_floor_m_s=v_piston_floor, piston_advance_pm=piston_advance_m * 1e12,
+        piston_floor_is_reference_not_quantum_limit=True,
         # verdicts
         crystal_can_stop=False,
-        storage_is_stationary=below_floor,
+        storage_is_stationary=stationary_to_store,
+        storage_stationary_conditional=stationary_to_store,
+        storage_stationary_demonstrated=False,
+        zero_point_is_not_position_floor=True,
         eit_material_composite=True,
         eit_materials_note=("OD_max from cold Rb (Hsiao 2018), T2 from Eu:Y2SiO5 "
                             "(Zhong 2015), dopant density from Pr:Y2SiO5 -- best of "
@@ -2292,7 +2506,15 @@ def beam_stabilization_report(blade_len_m=None, blade_d_mm=None):
         p_cr_medium_w=p_cr_medium, p_cr_air_w=p_cr_air,
         p_cr_air_gw=p_cr_air / 1e9,
         trapped_in_medium=trapped_in_medium,
-        beam_is_stabilized=(trapped_in_medium >= 1.0),
+        kerr_dn_at_waist=kerr_index_shift(
+            PHYS["kerr_n2_m2_per_w"],
+            2.0 * PHYS["laser_power_w"] / (math.pi * waist ** 2)),
+        beam_is_stabilized=(trapped_in_medium >= 1.0),  # conditional, inside the nonlinear medium only
+        beam_is_stabilized_in_medium=(trapped_in_medium >= 1.0),
+        continuous_self_trapping_ratio_air=(PHYS["laser_power_w"] / p_cr_air if p_cr_air > 0 else 0.0),
+        beam_is_stabilized_open_air=False,
+        filament_is_peak_power_regime=True,
+        continuous_filament_supported=False,
         filament_power_w=p_fil, filament_power_gw=p_fil / 1e9,
         filament_ratio=fil_ratio, filament_real=(fil_ratio >= 1.0),
         filament_dia_um=PHYS["filament_diameter_um"],
@@ -2330,7 +2552,8 @@ def beam_stabilization_report(blade_len_m=None, blade_d_mm=None):
 #     pulsing: it comes from Section 4b-2's own delay-bandwidth result. Slow
 #     light needs a long pulse, and chopping the blade at 50 Hz caps the pulse
 #     at 20 ms, which caps how slow the light can be made to go. That is a real,
-#     quantified penalty -- and it is a trade, not a wall.
+#     quantified penalty. The larger uncertainty is the undemonstrated open-column
+#     cold-vapour/plasma sequencing, so any positive result is frontier arithmetic.
 #
 #   ROUTE B -- SPACE. A cold slow-light core inside a hot cutting sheath (the
 #     geometry the BINDING scene already draws). This one genuinely fails, and
@@ -2367,24 +2590,49 @@ def duty_cycle_blade_report(blade_len_m=None, blade_d_mm=None):
     amu = PHYS["seed_species_amu"]
 
     # --- ROUTE A: separate them in TIME -----------------------------------
-    fusion_hz = PHYS["human_flicker_fusion_hz"]
+    fusion_hz = PHYS.get("duty_cycle_rate_hz", 2.0 * PHYS["human_flicker_fusion_hz"])
+    fusion_threshold_hz = PHYS["human_flicker_fusion_hz"]
     period_s = 1.0 / fusion_hz
-    continuous_to_eye = flicker_appears_continuous(fusion_hz, fusion_hz)
+    continuous_to_eye = flicker_appears_continuous(fusion_hz, fusion_threshold_hz)
     # uninterrupted (Section 4b-3) vs. capped by the duty cycle
     v_free = eit_min_group_velocity_m_s(blade_len_m, 1.0 / PHYS["seed_blade_pulse_s"], od)
     v_duty = eit_min_group_velocity_m_s(blade_len_m, 1.0 / period_s, od)
     penalty = v_duty / v_free if v_free > 0 else float("inf")
     still_slow = c / v_duty if v_duty > 0 else float("inf")
-    # the hot phase blows the column apart: how much resupply does that cost?
+    # The hot phase blows the column apart. Reusing those same heated atoms is
+    # hopeless: at the dilute optical-depth density their kinetic mean free path
+    # is kilometres, so collisional rethermalisation takes seconds. The only
+    # arithmetic escape is a distributed injector that replaces them with an
+    # already-cold vapour after the plasma phase. Model that stricter bottleneck
+    # explicitly: neutral recombination plus ballistic refill of the column
+    # radius at the warm-vapour thermal speed. This is an idealized in-principle
+    # check, not a demonstrated open-column sequencer.
     v_th_hot = thermal_speed_m_s(PHYS["plasma_temp_K"], amu)
+    v_th_warm = thermal_speed_m_s(PHYS["seed_vapour_temp_k"], amu)
     blowout_m = v_th_hot * period_s
-    refill_kg = column_refill_mass_kg(blade_len_m, blade_d_mm * MM,
-                                      PHYS["seed_blade_od"] /
-                                      (resonant_cross_section_m2() * blade_len_m), amu)
+    n_seed = seed_density_for_od_m3(od, blade_len_m)
+    refill_kg = column_refill_mass_kg(blade_len_m, blade_d_mm * MM, n_seed, amu)
     refill_kg_s = refill_kg * fusion_hz
     refill_ug_hr = refill_kg_s * 3600.0 * 1e9      # kg/s -> micrograms per hour
     resupply_negligible = refill_kg_s < 1e-9
-    route_a_works = continuous_to_eye and resupply_negligible and v_duty < 1e3
+    sigma_coll = PHYS["seed_collision_sigma_m2"]
+    collision_mfp_m = (1.0 / (n_seed * sigma_coll)) if n_seed > 0 and sigma_coll > 0 else float("inf")
+    collisions_to_thermalize = 5.0                 # order-of-magnitude equipartition requirement
+    thermalization_time_s = (collisions_to_thermalize * collision_mfp_m / v_th_hot
+                             if v_th_hot > 0 else float("inf"))
+    collisional_recovery_possible = thermalization_time_s < 0.1 * period_s
+    blade_radius_m = blade_d_mm * MM / 2.0
+    refill_crossing_time_s = (blade_radius_m / v_th_warm) if v_th_warm > 0 else float("inf")
+    recombination_time_s = PHYS["plasma_recomb_time_s"]
+    cold_state_prep_time_s = refill_crossing_time_s + recombination_time_s
+    cold_injection_fast_enough = cold_state_prep_time_s < 0.1 * period_s
+    route_a_arithmetic_possible = (continuous_to_eye and resupply_negligible and v_duty < 1e3
+                                   and cold_injection_fast_enough)
+    # Legacy/internal name: it means only that the idealized timing arithmetic
+    # closes. No distributed, uniform, neutral-vapour injector cycling opposite
+    # a hot free-air plasma has been demonstrated.
+    route_a_works = route_a_arithmetic_possible
+    route_a_demonstrated = False
 
     # --- ROUTE B: separate them in SPACE ----------------------------------
     gap_m = (blade_d_mm * MM) / 30.0     # a ~1 mm core-to-sheath standoff
@@ -2395,17 +2643,34 @@ def duty_cycle_blade_report(blade_len_m=None, blade_d_mm=None):
     route_b_works = t_mix > period_s
 
     return dict(
-        fusion_hz=fusion_hz, period_s=period_s, continuous_to_eye=continuous_to_eye,
+        fusion_hz=fusion_hz, fusion_threshold_hz=fusion_threshold_hz,
+        period_s=period_s, continuous_to_eye=continuous_to_eye,
         v_free_m_s=v_free, v_duty_m_s=v_duty, slowing_penalty=penalty,
         duty_below_c=still_slow,
         v_th_hot_m_s=v_th_hot, blowout_m=blowout_m,
         refill_kg=refill_kg, refill_pg=refill_kg * 1e15,
         refill_kg_s=refill_kg_s, refill_ug_hr=refill_ug_hr,
-        resupply_negligible=resupply_negligible, route_a_works=route_a_works,
+        resupply_negligible=resupply_negligible,
+        seed_density_m3=n_seed, collision_mfp_m=collision_mfp_m,
+        collisions_to_thermalize=collisions_to_thermalize,
+        thermalization_time_s=thermalization_time_s,
+        collisional_recovery_possible=collisional_recovery_possible,
+        v_th_warm_m_s=v_th_warm,
+        refill_crossing_time_s=refill_crossing_time_s,
+        recombination_time_s=recombination_time_s,
+        cold_state_prep_time_s=cold_state_prep_time_s,
+        cold_injection_fast_enough=cold_injection_fast_enough,
+        route_a_arithmetic_possible=route_a_arithmetic_possible,
+        route_a_demonstrated=route_a_demonstrated,
+        thermal_recovery_possible=cold_injection_fast_enough,  # legacy alias
+        route_a_works=route_a_works,
         gap_mm=gap_m * 1000.0, mixing_time_s=t_mix, mixing_time_us=t_mix * 1e6,
         mix_frac_of_cycle=mix_frac_of_cycle, sheath_flux_w_m2=sheath_flux,
         route_b_works=route_b_works,
-        hold_and_cut_possible=(route_a_works or route_b_works),
+        hold_and_cut_arithmetic_possible=(route_a_arithmetic_possible or route_b_works),
+        hold_and_cut_possible=False,
+        hold_and_cut_status=("FRONTIER -- idealized cold-injection timing can close on paper, "
+                             "but open-column neutral-vapour sequencing is undemonstrated"),
     )
 
 
@@ -2419,8 +2684,11 @@ def duty_cycle_blade_report(blade_len_m=None, blade_d_mm=None):
 # quietly not existing.
 
 def requirement_audit():
-    """Clause-by-clause coverage of the brief. Returns a list of rows:
-    (clause, mechanism, function, computed value, met?)."""
+    """Clause-by-clause coverage of the brief. Returns rows:
+    (clause, mechanism, function, computed value, model-check, evidence-tag).
+    Coverage means the clause is represented by a real computation; the
+    evidence tag separately prevents 'implemented in the model' from being
+    misread as 'demonstrated hardware'."""
     r = photon_buffer_report()
     z = zero_velocity_report()
     bs = beam_stabilization_report()
@@ -2429,6 +2697,9 @@ def requirement_audit():
     hyb = hilt_hybrid_stack_report()
     glv = thermal_glove_report()
     hc = heat_cone_report()
+    frpt = full_feasibility_report()
+    fuelr = fuel_regeneration_report()
+    pk = hilt_packaging_report()
     rows = [
         ("the exact shape of the photonic crystal buffering",
          "chirped W1 line-defect: a(z) grows so the band edge sinks onto w0",
@@ -2461,9 +2732,9 @@ def requirement_audit():
         ("...stationary",
          "control field gated off -> pure spin wave; residual set by switch extinction",
          "residual_group_velocity_m_s / zero_point_displacement_m",
-         f"{z['v_res_best_m_s']:.2e} m/s, drift {z['drift_best_fm']:.2f} fm = "
-         f"{z['floor_margin']:.0f}x below the {z['zero_point_pm']:.2f} pm zero-point floor",
-         z["storage_is_stationary"]),
+         f"{z['v_res_best_m_s']:.2e} m/s, conditional drift {z['drift_best_fm']:.2f} fm "
+         f"({z['floor_margin']:.0f}x below a zero-point reference scale)",
+         z["storage_stationary_conditional"] and not z["storage_stationary_demonstrated"]),
         ("after stopping at the end of the photonic crystal",
          "stop line where delta = 0; no guided mode exists beyond it",
          "phc_bandedge_lattice_m / phc_bandedge_detuning",
@@ -2481,8 +2752,8 @@ def requirement_audit():
         ("resulting in a beam of solid light",
          "held photon-gas pressure vs. the 'feels solid' threshold",
          "photon_gas_pressure_pa / solid_pct",
-         f"{r['gas_pressure_pa']/1000:.1f} kPa = {r['solid_pct_buffer']:.0f}% solid at "
-         f"{r['n_held_m3']:.2e} m^-3", r["solid_pct_buffer"] >= 100.0),
+         f"energy-density pressure reference {r['gas_pressure_pa']/1000:.1f} kPa at "
+         f"{r['n_held_m3']:.2e} m^-3, but zero static shear", False),
         ("...as a BEAM, outside the hilt (project goal)",
          "seed the open column so the blade itself is the slow-light medium",
          "seed_density_for_od_m3 / eit_min_group_velocity_m_s",
@@ -2491,7 +2762,8 @@ def requirement_audit():
         ("...at the density the project goals specify (1e20-1e25 m^-3)",
          "dopant/barrier-limited stored density",
          "stored_photon_density_m3 / containment_density_ceiling_m3",
-         f"{r['n_held_m3']:.2e} m^-3", r["in_solid_band"]),
+         f"{r['n_held_m3']:.2e} m^-3 (optimistic collective-memory upper envelope)",
+         r["density_in_target_band"]),
         ("...and it can still cut (hold AND cut)",
          "time-multiplex above flicker fusion; re-seed each cycle",
          "duty_cycle_blade_report",
@@ -2515,8 +2787,43 @@ def requirement_audit():
          f"TPP ~{glv['tpp_cal_cm2']:.0f} cal/cm2, {glv['t_contact_burn_s']:.0f} s to burn on a "
          f"{PHYS['radiator_temp_k']:.0f} K touch, {glv['mass_kg'] * 1000:.0f} g",
          glv["tpp_cal_cm2"] > 4.0 and glv["t_contact_burn_s"] > 5.0),
+        ("internal chemical photon engine",
+         "combustion-pumped conversion -> high-finesse charge/dump cavity",
+         "full_feasibility_report",
+         f"{frpt['p_blackbody_w']:.0f} W broadband -> {frpt['p_chem_w']:.0f} W coherent; "
+         f"{frpt['engine_runtime_s']:.1f} s thermal-limited burn, even the optimistic focal scale is "
+         f"{frpt['breakdown_spot_d_mm']:.2f} mm -- not full-column reionization",
+         frpt["cavity_dump_energy_j"] > 0.0 and not frpt["dump_reionizes_full_column"]
+         and frpt["appears_continuous"]),
+        ("long-term reactant use with near-zero refuelling",
+         "captured ash regenerated in an external powered dock; working mass cycles",
+         "fuel_regeneration_report / hilt_packaging_report",
+         f"{fuelr['regen_s_full']/60:.0f} min full-charge dock regeneration, top-up every "
+         f"{fuelr['cycles_to_topup']:.0f} ignitions; packaging closure {pk['all_fit']}",
+         fuelr["cycles_to_topup"] >= 500.0 and pk["all_fit"]),
     ]
-    return rows
+    evidence = [
+        "MODELED -- sub-picometre fabrication is frontier",
+        "MODELED",
+        "MODELED",
+        "SPECULATIVE -- directed switching not demonstrated at this scale",
+        "CONDITIONAL -- self-trapping only inside the nonlinear medium",
+        "DEMONSTRATED IN LAB -- cryogenic/atomic, not blade-scale",
+        "DEMONSTRATED IN LAB -- stationary light storage, not blade-scale",
+        "MODELED",
+        "MODELED",
+        "SPECULATIVE -- containment coefficients unvalidated",
+        "WALL -- no rigid macroscopic solid-light blade",
+        "FRONTIER -- seeded open-column slow light undemonstrated at blade scale",
+        "SPECULATIVE -- 1% spin-excitation upper envelope, not demonstrated dense storage",
+        "FRONTIER -- time-multiplex concept, not demonstrated",
+        "ENGINEERING MODEL -- plausible, not hardware-validated",
+        "ENGINEERING MODEL -- plausible, not hardware-validated",
+        "ENGINEERING MODEL -- incidental-contact protection, not direct blade immersion",
+        "FRONTIER -- combustion-pumped laser and controlled dense reactant feed undemonstrated",
+        "ENGINEERING MODEL -- dock regeneration plausible; cryogenic oxidizer handling frontier",
+    ]
+    return [tuple(row) + (tag,) for row, tag in zip(rows, evidence)]
 
 
 def photon_binding_report(blade_d_mm=None, plasma_temp_k=None):
@@ -2528,7 +2835,10 @@ def photon_binding_report(blade_d_mm=None, plasma_temp_k=None):
     n_g = PHYS["slow_light_factor"]
 
     v_g = slow_light_group_velocity(n_g)
-    m_eff = effective_photon_mass_kg(wl_m, n_g)
+    # Aspirational dispersion-curvature mass input. Do not derive it from n_g:
+    # slow group velocity alone does not determine polariton effective mass.
+    m_eff = PHYS["m_eff_kg"]
+    m_eff_slow_light_heuristic = effective_photon_mass_kg(wl_m, n_g)
     mu = interaction_chemical_potential_j(PHYS["interaction_blueshift_mev"])
     n_target = PHYS["n_target_m3"]
 
@@ -2571,6 +2881,8 @@ def photon_binding_report(blade_d_mm=None, plasma_temp_k=None):
     steel_bulk_pa = 1.6e11
     return dict(
         n_group=n_g, v_g_m_s=v_g, v_g_frac_c=v_g / c, m_eff_kg=m_eff,
+        m_eff_status="ASSUMED dispersion-curvature scale, not derived from group index",
+        m_eff_slow_light_heuristic_kg=m_eff_slow_light_heuristic,
         m_eff_vs_electron=m_eff / 9.109e-31,
         mu_j=mu, mu_mev=PHYS["interaction_blueshift_mev"],
         c_s_m_s=c_s, healing_length_m=xi, healing_length_um=xi * 1e6,
@@ -2608,12 +2920,16 @@ def volumetric_ablation_energy_j_m3(mat, t_amb_k=300.0):
     return mat["rho"] * (mat["cp"] * dT + mat["l_f"] + mat["l_v"])
 
 
-def plasma_contact_flux_w_m2(plasma_temp_k, reflectivity, view_factor=1.0, t_work_k=300.0):
-    """Radiative heat flux the ~7500 K plasma channel couples INTO a workpiece
-    on contact: q = (1 - R) * F * sigma * (T_plasma^4 - T_work^4). This is the
-    real, dominant, temperature-dependent contact mechanism -- and it ties the
-    on-screen plasma-temperature slider directly to cutting performance."""
-    return (1.0 - reflectivity) * view_factor * SIGMA_SB * (plasma_temp_k ** 4 - t_work_k ** 4)
+def plasma_contact_flux_w_m2(plasma_temp_k, reflectivity, view_factor=1.0, t_work_k=300.0,
+                              plasma_emissivity=None):
+    """Upper-envelope radiative heat flux the plasma channel couples INTO a
+    workpiece on contact: q = (1 - R) * eps_plasma * F * sigma *
+    (T_plasma^4 - T_work^4). A thin real arc is not a perfect blackbody, so
+    this remains optimistic; it is the temperature-dependent contact term and
+    ties the plasma-temperature slider directly to cutting performance."""
+    plasma_emissivity = PHYS["blade_emissivity_upper"] if plasma_emissivity is None else plasma_emissivity
+    return ((1.0 - reflectivity) * plasma_emissivity * view_factor * SIGMA_SB
+            * (plasma_temp_k ** 4 - t_work_k ** 4))
 
 
 def conduction_loss_flux_w_m2(mat, kerf_width_m, kerf_frac=0.5):
@@ -2648,14 +2964,16 @@ def cutting_report(material_key, plasma_temp_k=None, blade_d_mm=None, thickness_
     can_cut = u > 0.0
     thickness_m = thickness_mm * MM
     t_through = thickness_m / u if u > 0 else float("inf")
-    # instantaneous removal power = flux * kerf face area (blade diameter square-ish)
-    removal_area = kerf_w ** 2
+    # Instantaneous removal power = net flux times the kerf front area
+    # (kerf width x through-thickness), not an arbitrary blade-diameter square.
+    removal_area = kerf_w * thickness_m
     p_removal = q_net * removal_area if q_net > 0 else 0.0
     return dict(
         material=material_key, note=mat["note"],
         e_v_j_m3=e_v, q_contact_w_m2=q_contact, q_cond_w_m2=q_cond, q_net_w_m2=q_net,
         can_cut=can_cut, recession_mm_s=u * 1000.0,
         thickness_mm=thickness_mm, through_time_s=t_through,
+        removal_area_m2=removal_area,
         removal_power_w=p_removal, conduction_limited=(q_cond >= q_contact),
     )
 
@@ -2669,12 +2987,12 @@ def cutting_report(material_key, plasma_temp_k=None, blade_d_mm=None, thickness_
 # blade, cutting, clash/deflection) with a CURRENT-CARRYING PLASMA ARC. A
 # current in a plasma column does three real things at once:
 #   (1) self-confines the column by the Z-pinch (Bennett equilibrium) -> a
-#       fixed-length blade with real magnetic pressure ("stiffness"),
+#       fixed-length column confinement stress (not static shear rigidity),
 #   (2) pushes on a SECOND energised blade by the Ampere force between parallel
-#       currents -> a real, felt clash/parry (blade-vs-blade),
+#       currents in ideal geometry -> a force sensitivity, not demonstrated blade clash,
 #   (3) dissipates power in the arc column -> the (large but finite) energy cost.
-# Everything below is standard EM / plasma physics; the numbers are the honest
-# engineering price of a real lightsaber.
+# The component formulas are standard EM/plasma scalings, but their assembly
+# into a stable metre-scale opposed-current blade is not demonstrated hardware.
 
 def ampere_force_per_length_n_m(i1_a, i2_a, gap_m):
     """Force per unit length between two parallel currents (Ampere's force
@@ -2697,18 +3015,18 @@ def z_pinch_surface_field_t(current_a, radius_m):
 
 
 def magnetic_pressure_pa(b_t):
-    """Magnetic pressure P = B^2 / (2 mu0). For a Z-pinch this is the confining
-    'stiffness' of the blade -- the real analogue of a bulk modulus, and orders
-    of magnitude larger than the photon-fluid's 2.4 Pa."""
+    """Magnetic pressure P = B^2 / (2 mu0). For a Z-pinch this is a confining
+    normal stress on plasma. It is not a static shear modulus and must not be
+    interpreted as mechanical solidity."""
     return b_t ** 2 / (2 * MU0)
 
 
-# ---- 'SOLID LIGHT' REDEFINED: a maximally-dense photon gas/plasma ----------
-# Not a rigid solid (impossible) -- a high photon NUMBER DENSITY beam whose
-# collective + confinement pressures make it behave solid-LIKE: it resists a
-# slow push (radiation + magnetic pressure) but flows around fast motion
-# (superfluid/plasma, per the Landau criterion). The 'solid %' is the honest,
-# computable measure of how far toward 'feels solid' the dense beam gets.
+# ---- PHOTON/PLASMA PRESSURE REFERENCES (NOT SOLID LIGHT) -------------------
+# Magnetic and radiation pressures are real normal stresses, but they are not
+# a static shear modulus and do not make a plasma or photon population solid.
+# The legacy "solid %" quantities in this file are therefore only tactile-
+# pressure reference percentages. They are retained so the numerical scaling
+# and power cost remain visible without repeating the category error.
 
 def photon_number_density_m3(intensity_w_m2, wavelength_m):
     """Photon number density in a beam: n = (I/c) / E_photon (energy density
@@ -2716,6 +3034,26 @@ def photon_number_density_m3(intensity_w_m2, wavelength_m):
     about -- target 1e20..1e25 m^-3, orders above an ordinary laser."""
     energy_density = intensity_w_m2 / c
     return energy_density / photon_energy_j(wavelength_m)
+
+
+def blackbody_photon_density_m3(temp_k):
+    """Equilibrium blackbody photon density,
+    n = 16 pi zeta(3) (k_B T / h c)^3. This is the correct thermal-radiation
+    density scale for a hot plasma surface/cavity; using electrical arc power
+    divided by blade cross-section as a directed optical flux is not valid."""
+    if temp_k <= 0.0:
+        return 0.0
+    zeta3 = 1.202056903159594
+    return 16.0 * math.pi * zeta3 * (KB * temp_k / (hbar * 2.0 * math.pi * c)) ** 3
+
+
+def equilibrium_blackbody_radiation_pressure_pa(temp_k):
+    """Equilibrium blackbody radiation pressure P = u/3 = 4 sigma T^4 / (3c).
+    This is an internal thermal-radiation reference, not axial thrust or shear
+    strength of a blade."""
+    if temp_k <= 0.0:
+        return 0.0
+    return 4.0 * SIGMA_SB * temp_k ** 4 / (3.0 * c)
 
 
 def radiation_pressure_pa(intensity_w_m2, reflectivity=0.0):
@@ -2730,31 +3068,30 @@ def beam_intensity_for_density(n_target_m3, wavelength_m):
     return n_target_m3 * photon_energy_j(wavelength_m) * c
 
 
-def solid_pct(effective_stiffness_pa, feel_solid_pa=10000.0):
-    """'Solid %' = the beam's effective mechanical stiffness as a fraction of a
-    'feels solid to a slow push' threshold (~10 kPa -- a firm pressure a hand
-    can clearly feel; rubber is ~MPa, steel ~100 GPa). The effective stiffness
-    sums the real holding pressures (magnetic Z-pinch + radiation). Honest
-    redefinition of 'solid light': how solid-LIKE the dense confined beam is,
-    not a claim of a rigid crystal."""
-    return 100.0 * effective_stiffness_pa / feel_solid_pa
+def solid_pct(pressure_reference_pa, feel_solid_pa=10000.0):
+    """Legacy pressure-reference percentage. 10 kPa is only a tactile pressure
+    comparison, not a mechanical modulus: isotropic magnetic or radiation
+    pressure has no static shear strength and therefore does not make a plasma
+    or photon population solid. Kept for backwards-compatible diagnostics; do
+    not interpret this number as percent solidity."""
+    return 100.0 * pressure_reference_pa / feel_solid_pa
 
 
 def current_for_solid_pct(target_pct, radius_m, feel_solid_pa=10000.0):
     """Invert the Z-pinch magnetic-pressure -> 'solid %' relation to find the
-    blade current that hits a target solid %. Magnetic pressure dominates:
-    P_mag = mu0 I^2 / (8 pi^2 r^2), and solid% = 100 * P/feel. So
-    I = sqrt( (target/100 * feel) * 8 pi^2 r^2 / mu0 ). The OPTIMISATION knob:
-    raise current -> denser confinement -> more 'solid', at a real power cost."""
+    blade current that reaches a target pressure-reference percentage. This is
+    an algebraic inversion of magnetic pressure only. It is a sensitivity input,
+    not evidence that pressure is shear strength or that the blade is solid."""
     p_target = (target_pct / 100.0) * feel_solid_pa
     return math.sqrt(p_target * 8 * math.pi ** 2 * radius_m ** 2 / MU0)
 
 
 def optimize_saber():
-    """Optimise / UPGRADE the blade ('THE TRU TRU'): find the operating current
-    that reaches the target 'solid %' (denser confinement = more solid-like),
-    then report the honest trade -- the extra power it costs and whether the
-    self-contained runtime stays above the constraint. Returns the optimum."""
+    """Legacy operating-point sensitivity audit. It computes the current needed
+    for the arbitrary tactile-pressure target and the larger Ampere-force
+    reference, then prices the resulting power/runtime trade. This is not an
+    optimisation of a real solid blade: pressure is not shear strength, and no
+    stable opposed free-air current channels are demonstrated."""
     r = PHYS["arc_blade_dia_mm"] * MM / 2.0
     L = DIMS["blade_len_m"]
     i_clash = current_for_clash_a(PHYS["clash_force_target_n"],
@@ -2879,8 +3216,9 @@ def engineered_saber_report():
     n = PHYS["arc_plasma_density_m3"]
     T = PHYS["arc_plasma_temp_k"]
 
-    # OPTIMISED design current: satisfy BOTH the clash requirement and the
-    # target 'solid %' (denser confinement) -- the UPGRADE. i_design is the max.
+    # Reference design current: the larger of the Ampere-force sensitivity
+    # current and the arbitrary tactile-pressure target. This is a consistent
+    # scaling point only, not an optimized or demonstrated blade design.
     i_clash = current_for_clash_a(PHYS["clash_force_target_n"],
                                   PHYS["clash_contact_len_m"], PHYS["clash_gap_m"])
     i_solid = current_for_solid_pct(PHYS["target_solid_pct"], r)
@@ -2915,62 +3253,76 @@ def engineered_saber_report():
     leth = weapon_lethality(p_arc, i_design)    # it is a WEAPON, by design
     mott = photonic_mott_report()               # the REAL 'solid light' (crystal)
 
-    # 'SOLID LIGHT' REDEFINED as a maximally-dense photon gas/plasma: the beam
-    # intensity (arc power over its cross-section) sets the photon density and
-    # radiation pressure; the Z-pinch adds magnetic pressure; together they are
-    # the effective solid-LIKE stiffness -> a 'solid %'.
+    # Thermal-photon reference. Electrical arc power divided by blade
+    # cross-section is NOT an axial optical intensity, because the arc radiates
+    # radially as a hot non-equilibrium plasma. The thermal-equilibrium photon
+    # density/pressure at the plasma temperature is a far more honest upper
+    # reference scale than that invalid directed-beam conversion.
     beam_area = math.pi * r ** 2
-    beam_intensity = p_arc / beam_area if beam_area > 0 else 0.0
-    n_photon = photon_number_density_m3(beam_intensity, 500.0 * NM)
-    p_rad = radiation_pressure_pa(beam_intensity, reflectivity=1.0)   # reflecting target -> max push
-    eff_stiffness = p_mag + p_rad
-    solid_percent = solid_pct(eff_stiffness)
+    beam_intensity = p_arc / beam_area if beam_area > 0 else 0.0  # electrical W/m^2 diagnostic only
+    n_photon = blackbody_photon_density_m3(T)
+    p_rad = equilibrium_blackbody_radiation_pressure_pa(T)
+    pressure_reference = p_mag + p_rad
+    solid_percent = solid_pct(pressure_reference)   # legacy tactile-pressure reference only
 
     # honest per-function scorecard
     functions = [
-        ("Fixed-length glowing blade", "PASS",
-         f"Z-pinch self-confinement (Bennett {i_bennett:.0f} A < design {i_design:.0f} A); "
-         f"straight metre-arc still needs a guide field -> hard but not forbidden"),
-        ("Cuts real materials", "PASS",
-         f"ablation energy balance: steel {steel['recession_mm_s']:.2f} mm/s at {T:.0f} K "
-         f"(diamond still uncuttable -- honest)"),
-        ("Blade-vs-blade CLASH / deflect", "PASS",
-         f"Ampere force: {clash_force_opt:.0f} N clash at the optimised {i_design:.0f} A "
-         f"({i_full_block:.0f} A for a full {PHYS['lateral_load_n']:.0f} N block)"),
-        ("Real blade 'stiffness'", "PASS",
-         f"Z-pinch magnetic pressure {p_mag/1000:.1f} kPa = {stiffness_gain:.0f}x the "
-         f"photon-fluid's 2.4 Pa"),
-        ("Grip stays cool", "PASS",
-         f"layered stack holds the grip at ambient (+{rpt['dT_stack_k']:.0f} K on the hot side)"),
-        ("Self-contained power", "PASS",
+        ("Fixed-length glowing blade", "FRONTIER",
+         f"local Z-pinch pressure balance is satisfied (Bennett {i_bennett:.0f} A < design "
+         f"{i_design:.0f} A), but a straight metre free-air arc still lacks a demonstrated "
+         f"current-return path, guide field and GHz-scale MHD control"),
+        ("Cuts real materials", "PARTIAL",
+         f"upper-envelope ablation balance: steel {steel['recession_mm_s']:.2f} mm/s at {T:.0f} K "
+         f"on contact; a plasma torch can cut, but a free blade shape is unproven and diamond remains uncuttable"),
+        ("Blade-vs-blade CLASH / deflect", "FRONTIER",
+         f"Ampere force is real in parallel conductors: {clash_force_opt:.0f} N at {i_design:.0f} A "
+         f"({i_full_block:.0f} A for a full {PHYS['lateral_load_n']:.0f} N block), but stable opposed "
+         f"free-air current channels are not demonstrated"),
+        ("Real blade 'stiffness'", "WALL",
+         f"local Z-pinch magnetic pressure {p_mag/1000:.1f} kPa can contribute radial plasma "
+         f"confinement stress, but pressure is not static shear modulus; the blade remains a fluid plasma"),
+        ("Grip stays cool", "PARTIAL",
+         f"the hilt conduction stack can hold the grip surface near ambient (+{rpt['dT_stack_k']:.0f} K "
+         f"on the hot side), but blade radiation at the nearby hand is the dominant unsolved exposure"),
+        ("Self-contained power", "PARTIAL",
          f"hybrid supercap ({pw['supercap_mass_kg']:.1f} kg buffers the pulsed arc) + "
-         f"{PHYS['hilt_pack_kwh']:.1f} kWh in-hilt battery -> {pw['hilt_glow_s']:.0f} s active blade per "
-         f"charge (ignite-for-a-fight); {pw['backpack_glow_s']/60:.1f} min on a 12 kWh backpack"),
-        ("LETHAL WEAPON (by design)", "WEAPON",
-         f"intentional: {i_design/1000:.1f} kA + {p_arc/1e6:.1f} MW; cuts flesh at "
-         f"{leth['flesh_recession_mm_s']:.0f} mm/s (instant) and stores {leth['lethal_margin']:.0e}x a "
-         f"lethal electrical dose -- NOT a safe toy, and not meant to be"),
-        ("'Solid light' (REDEFINED: dense photon gas)", "PASS",
-         f"not a rigid crystal -- a maximally-dense beam: n={n_photon:.1e} photons/m^3, radiation "
-         f"pressure {p_rad:.0f} Pa + Z-pinch {p_mag/1000:.1f} kPa = {solid_percent:.0f}% 'solid' "
-         f"(resists a slow push, flows around fast motion -- superfluid-like)"),
+         f"{PHYS['hilt_pack_kwh']:.1f} kWh in-hilt battery -> only {pw['hilt_glow_s']:.0f} s active blade per "
+         f"charge in this scaling study; the pack mass is far outside the 3 lb hilt and the chemistry "
+         f"is not volume-closed in this arc concept"),
+        ("LETHAL WEAPON IF REALIZED", "HAZARD",
+         f"the postulated {i_design/1000:.1f} kA + {p_arc/1e6:.1f} MW device would be lethal: flesh "
+         f"{leth['flesh_recession_mm_s']:.0f} mm/s and {leth['lethal_margin']:.0e}x a lethal electrical "
+         f"dose stored. This is a hazard/feasibility calculation, not a build design"),
+        ("'Solid light' (dense photon gas)", "WALL",
+         f"thermal-equilibrium photon density at {T:.0f} K is only n={n_photon:.1e} m^-3 "
+         f"(below the 1e20 m^-3 target) and its pressure scale {p_rad:.2f} Pa has no static shear; "
+         f"the {solid_percent:.0f}% figure is only a tactile-pressure reference dominated by magnetic confinement"),
         ("Rigid crystalline 'solid light'", "WALL",
          f"a true rigid solid IS impossible warm; the real Mott insulator (U/J={mott['U_over_J']:.0f}, "
          f"crystalline) exists only at ~{mott['demo_temp_k']*1000:.0f} mK on a chip "
-         f"({mott['temp_gap']:.0e}x too hot for a blade) -- so we maximise density instead"),
+         f"({mott['temp_gap']:.0e}x too hot for a blade); density alone cannot substitute for crystalline shear order"),
     ]
     n_pass = sum(1 for _, s, _ in functions if s == "PASS")
     n_partial = sum(1 for _, s, _ in functions if s == "PARTIAL")
     return dict(
         i_design_a=i_design, i_full_block_a=i_full_block, i_bennett_a=i_bennett,
         i_clash_a=i_clash, i_solid_a=i_solid, clash_force_opt_n=clash_force_opt,
-        optimised=(i_solid > i_clash),
+        optimised=False,  # legacy key: pressure-target arithmetic is not a physical optimisation
+        pressure_target_dominates_current=(i_solid > i_clash),
         self_confined=self_confined, b_surf_t=b_surf, p_mag_pa=p_mag,
         stiffness_gain=stiffness_gain, p_arc_w=p_arc, runtime_s=runtime_s,
         steel_recession_mm_s=steel["recession_mm_s"], functions=functions,
         power=pw, lethality=leth, mott=mott,
         beam_intensity_w_m2=beam_intensity, photon_density_m3=n_photon,
-        rad_pressure_pa=p_rad, eff_stiffness_pa=eff_stiffness, solid_percent=solid_percent,
+        rad_pressure_pa=p_rad, eff_stiffness_pa=pressure_reference,  # legacy key; pressure only
+        pressure_reference_pa=pressure_reference,
+        solid_percent=solid_percent,
+        pressure_is_not_shear_strength=True,
+        magnetic_pressure_is_confinement_not_solidity=True,
+        static_shear_strength_pa=0.0,
+        photon_density_is_blackbody_reference=True,
+        electrical_power_per_cross_section_w_m2=beam_intensity,
+        beam_power_is_not_axial_optical_intensity=True,
         n_pass=n_pass, n_partial=n_partial, n_total=len(functions),
     )
 
@@ -2988,14 +3340,19 @@ def engineered_saber_report():
 def pb11_reactions_for_energy(delivered_j, conv_eff):
     """Number of p+11B reactions to DELIVER a given energy at a given
     conversion efficiency: N = E_delivered / (eta * 8.7 MeV)."""
+    if delivered_j <= 0:
+        return 0.0
+    if conv_eff <= 0:
+        return float("inf")
     e_react = PHYS["pb11_energy_mev"] * 1e6 * ECHARGE
     return delivered_j / (conv_eff * e_react)
 
 
 def pb11_fuel_mass_kg(reactions):
-    """Fuel consumed: each reaction burns 1 proton (1 u) + 1 boron-11 (11 u)."""
+    """Fuel consumed: each reaction burns one proton plus one boron-11
+    nucleus (12.01713 u from the atomic masses)."""
     u = 1.66053907e-27
-    return reactions * 12.0 * u
+    return max(0.0, reactions) * 12.01713 * u
 
 
 def pulse_peak_power_w(energy_j, pulse_s):
@@ -3010,12 +3367,14 @@ def focal_fluence_j_cm2(energy_j, spot_dia_mm):
     return energy_j / area_cm2 if area_cm2 > 0 else float("inf")
 
 
-def diffraction_divergence_spot_mm(aperture_mm, range_m, wavelength_nm=500.0):
-    """Diffraction-limited beam growth: a large exit aperture keeps a visible
-    beam tight over tens of metres (theta ~ lambda/D). Returns the spot
-    diameter grown by diffraction at the given range."""
+def diffraction_divergence_spot_mm(aperture_mm, range_m, wavelength_nm=None):
+    """Ideal diffraction-limited beam growth for a circular aperture:
+    theta = 1.22 lambda/D to the first Airy minimum. Real beams are worse by
+    their M^2 factor and atmospheric propagation, so this is a lower bound on
+    spot growth, not a promised spot size."""
+    wavelength_nm = PHYS["blaster_wavelength_nm"] if wavelength_nm is None else wavelength_nm
     lam = wavelength_nm * NM
-    theta = lam / (aperture_mm * MM)          # half-angle ~ lambda/D
+    theta = 1.22 * lam / (aperture_mm * MM)   # ideal circular-aperture Airy half-angle
     grow_mm = 2.0 * theta * range_m * 1000.0
     return aperture_mm + grow_mm
 
@@ -3047,17 +3406,21 @@ def blaster_report():
     fus = blaster_fusion_reactor_report()
     dur = blaster_durability_report()
     functions = [
-        ("Delivers 2x .50-BMG energy", "PASS",
+        ("Delivers 2x .50-BMG energy", "CONDITIONAL",
          f"{e_delivered/1000:.0f} kJ from {n_real:.2e} p-B11 reactions (~{fuel_real_ug:.1f} ug fuel "
          f"at {PHYS['blaster_conv_eff']*100:.0f}% conv; {fuel_ideal_ug:.1f} ug at the doc's 100%)"),
-        ("Devastating focal damage", "PASS",
+        ("Conditional focal damage arithmetic", "CONDITIONAL",
          f"fluence {fluence:.2e} J/cm^2 at a {PHYS['blaster_focal_spot_mm']:.0f} mm spot = "
-         f"{ablation_margin:.0e}x the metal ablation threshold -> vaporises the target"),
-        ("Beam stays tight to range", "PASS",
+         f"{ablation_margin:.0e}x the metal ablation threshold if the undemonstrated source existed"),
+        ("Beam stays tight to range", "CONDITIONAL",
          f"a {PHYS['blaster_aperture_mm']:.0f} mm aperture diffracts to only "
-         f"{spot_at_range:.0f} mm at {PHYS['blaster_range_m']:.0f} m (big aperture -> low divergence)"),
-        ("Aneutronic clean fuel", "PASS",
-         "p+11B -> 3 alpha is genuinely aneutronic (no neutron activation) -- real chemistry"),
+         f"{spot_at_range:.0f} mm at {PHYS['blaster_range_m']:.0f} m in the vacuum/geometric-optics model"),
+        ("Atmospheric propagation", "WALL",
+         "nonlinear air ionization, scattering, turbulence and thermal blooming are not modeled; "
+         "the vacuum diffraction/fluence arithmetic is therefore only a conditional upper bound"),
+        ("Primary p-B11 channel is aneutronic", "CONDITIONAL",
+         "p+11B -> 3 alpha has no primary neutron, but real fuel/plasma systems have side reactions, "
+         "bremsstrahlung and impurities; it is nuclear physics, not 'clean chemistry'"),
         ("Handheld p-B11 fusion source", "WALL",
          "aneutronic p-B11 has NEVER reached net energy (needs ~600 keV ions, huge density); a "
          "handheld igniting micro-DPF is far beyond current tech -- the true blocker"),
@@ -3070,34 +3433,35 @@ def blaster_report():
         ("Photonic-crystal densification", "PARTIAL",
          "slow-light spatiotemporal solitons ('light bullets') are real INSIDE a nonlinear medium; "
          "they do not persist as a dense free-space slug -- the crystal shapes the pulse, not a projectile"),
-        ("TWISTED photon bolt (OAM vortex, not straight)", "PASS",
-         f"l={oam['topological_charge']} OAM, {oam['twist_rate_rev_m']:.0f} rev/m twist -- the "
-         f"bolt is a triple-helix vortex, not a straight beam; deposits torque "
-         f"{oam['torque_on_target']:.2f} N*m on target"),
-        ("Enhanced binding in the PhC densifier", "PASS",
-         f"{binding['p_total_kpa']:.1f} kPa = {binding['solid_pct']:.0f}% 'solid' "
-         f"({binding['enhancement_factor']:.0f}x over bare Kerr) -- the light bullet holds together"),
-        ("Gauntlet grip (thin heat-diminishing)", "PASS",
+        ("TWISTED photon bolt (OAM vortex, not straight)", "CONDITIONAL",
+         f"l={oam['topological_charge']} OAM, optical phase pitch {oam['optical_phase_pitch_mm']:.5f} mm "
+         f"({oam['twist_rate_rev_m']:.0f} rev/m is visual only) -- not a persistent bolt; "
+         f"maximum mean absorbed torque {oam['torque_on_target']:.2f} N*m during the pulse"),
+        ("Enhanced binding in the PhC densifier", "SCENARIO",
+         f"non-additive optical upper envelope {binding['p_upper_envelope_kpa']:.1f} kPa, but demonstrated "
+         f"Kerr/Rydberg scale is only {binding['p_demonstrated_pa']:.2f} Pa; "
+         "free-space binding is not established"),
+        ("Gauntlet grip (thin heat-diminishing)", "PARTIAL",
          f"{gaul['thickness_mm']:.1f}mm aerogel-fabric + {gaul['peltier_w']:.0f}W Peltier -> "
-         f"hand at {gaul['hand_temp_c']:.0f} C ({'COOL' if gaul['hand_feels_cool'] else 'warm'})"),
-        ("Minuscule fusion reactor (supplemental)", "PASS",
+         f"hand at {gaul['hand_temp_c']:.0f} C only if the hot side is rejected; passive case "
+         f"would be {gaul['passive_hand_temp_c']:.0f} C"),
+        ("Minuscule fusion reactor (supplemental)", "ASSUMED",
          f"{fus['reactor_mass_kg'] * 1000:.0f}g, {fus['reactor_vol_cm3']:.0f}cm^3, "
-         f"{fus['p_electric_w']:.0f}W electric ({fus['eta'] * 100:.0f}%) -- "
-         f"{'fightable' if fus['is_fightable'] else 'too heavy'}, aneutronic, powers "
-         f"cooling+optics+PhC ({fus['total_aux_w']:.0f}W, spare {fus['spare_w']:.0f}W)"),
-        ("Insulation sleeve (the hilt's durability stack)", "PASS" if dur["skin_safe"] and not dur["layer_violations"] else "WALL",
+         f"{fus['p_electric_w']:.0f}W electric ({fus['eta'] * 100:.0f}%) if the reactor existed; "
+         f"{fus['technology_status']}"),
+        ("Insulation sleeve (the hilt's durability stack)", "CONDITIONAL" if dur["skin_safe"] and not dur["layer_violations"] else "WALL",
          f"{dur['stack_mm']:.0f}mm Insulatrix/RTP2.0 gradient sleeve on the chamber: skin "
          f"{dur['skin_c']:.0f} C after a {dur['pellets_per_mag']}-shot string "
          f"({'touch-safe' if dur['skin_safe'] else 'TOO HOT'}; "
          f"{len(dur['layer_violations'])} ply violations)"),
         ("Sustained-fire heat rejection", "PASS" if dur["rejects_waste"] else "PARTIAL",
-         f"{dur['p_cooling_w']:.0f}W active cooling + {dur['vent_w']:.0f}W chimney draft "
-         f"vs {dur['p_waste_w'] + dur['p_shot_mean_w']:.0f}W waste+wall -- "
-         f"{'covers it' if dur['rejects_waste'] else 'duty-limited'}"),
-        ("Shots per magazine", "PASS",
+         f"only {dur['p_rejected_w']:.0f}W chimney-draft environmental rejection "
+         f"vs {dur['p_heat_total_w']:.0f}W waste+wall+Peltier input; the "
+         f"{dur['active_pump_capacity_w']:.0f}W pump redistributes heat but is not a sink -- duty-limited"),
+        ("Shots per magazine", "CONDITIONAL",
          f"{dur['pellets_per_mag']} p-B11 pellets x ~{dur['fuel_ug_per_shot']:.1f} ug = "
          f"{dur['pellets_per_mag']} shots before a magazine swap"),
-        ("Service interval (wear, not fuel)", "PASS" if dur["shots_to_service"] >= 1e4 else "PARTIAL",
+        ("Service interval (wear, not fuel)", "CONDITIONAL" if dur["shots_to_service"] >= 1e4 else "PARTIAL",
          f"{dur['limiting']['part']} at ~{dur['shots_to_service']:.0f} shots -> "
          f"depot service; fuel is never the limit"),
     ]
@@ -3113,26 +3477,26 @@ def blaster_report():
 
 
 def optimize_blaster():
-    """Optimise / UPGRADE the pistol ('PEWDIEPIE'): report the DAMAGE EFFICIENCY
-    (kJ delivered per ug of fuel) at the upgraded conversion efficiency and
-    tighter focal spot, and how a bigger charge scales the shot (the doc's
-    'P-B11 charge size determines this'). Real, self-consistent p-B11 energetics."""
+    """Safety/feasibility audit for the pistol simulation.
+
+    This intentionally does NOT optimise destructive output, charge size, rate
+    of fire, penetration, or targeting. It checks energy bookkeeping and the
+    protective/duty-cycle consequences of the already-specified fictional
+    operating point. The handheld fusion source is not demonstrated, so every
+    damage-related number remains conditional arithmetic rather than a design
+    recommendation."""
     r = blaster_report()
     kj_per_ug = (r["e_delivered_j"] / 1000.0) / r["fuel_real_ug"]
-    # a bigger charge (e.g. 3x) scales delivered energy + damage linearly
-    big_shots = 3.0
-    big_e = big_shots * PHYS["fifty_bmg_energy_j"]
-    big_fuel_ug = pb11_fuel_mass_kg(pb11_reactions_for_energy(big_e, PHYS["blaster_conv_eff"])) * 1e9
-    big_fluence = focal_fluence_j_cm2(big_e, PHYS["blaster_focal_spot_mm"])
     dur = r["durability"]
     return dict(
         conv_eff=PHYS["blaster_conv_eff"], focal_spot_mm=PHYS["blaster_focal_spot_mm"],
         kj_per_ug=kj_per_ug, fluence_j_cm2=r["fluence_j_cm2"],
         ablation_margin=r["ablation_margin"], fuel_real_ug=r["fuel_real_ug"],
-        big_shots=big_shots, big_energy_kj=big_e / 1000.0, big_fuel_ug=big_fuel_ug,
-        big_fluence_j_cm2=big_fluence,
-        # durability-optimised: the hilt's upgrades applied -- sleeve, venting,
-        # wear budget, and magazine logistics in the same package
+        conditional_arithmetic_only=True,
+        no_destructive_optimization=True,
+        heat_total_w=dur["p_heat_total_w"], environmental_rejection_w=dur["p_rejected_w"],
+        active_heat_pump_capacity_w=dur["active_pump_capacity_w"],
+        heat_rejection_deficit_w=dur["p_unrejected_w"],
         dur_skin_safe=dur["skin_safe"], dur_rejects=dur["rejects_waste"],
         dur_shots_to_service=dur["shots_to_service"],
         dur_limiting=dur["limiting"]["part"],
@@ -3159,10 +3523,12 @@ def alfven_speed_m_s(b_t, density_m3, ion_mass_amu):
 
 
 def mhd_growth_rate_hz(v_alfven_m_s, radius_m):
-    """Order-of-magnitude MHD instability growth rate gamma ~ v_A / a: a
-    current-carrying plasma column kinks/sausages on this timescale. This is the
-    real reason a free plasma blade won't just stand still."""
-    return v_alfven_m_s / radius_m if radius_m > 0 else float("inf")
+    """Order-of-magnitude MHD instability growth rate in Hz. The usual fluid
+    estimate gamma ~ v_A/a is an inverse-time (s^-1) rate; comparing it with a
+    control-loop bandwidth quoted in Hz requires the 2 pi convention to be made
+    explicit. We conservatively report gamma/(2 pi) in Hz and retain the raw
+    inverse-time value separately at report level."""
+    return (v_alfven_m_s / (2.0 * math.pi * radius_m)) if radius_m > 0 else float("inf")
 
 
 def stabilization_margin(feedback_bandwidth_hz, growth_rate_hz):
@@ -3175,20 +3541,47 @@ def stabilization_margin(feedback_bandwidth_hz, growth_rate_hz):
 
 def chemical_primary_runtime_s(power_w, fuel_kg, energy_density_j_kg, eff):
     """Runtime from a chemical primary (metal-fuel combustion): t = (fuel *
-    HoC * eta) / P. Chemical energy density (~31 MJ/kg for Al) is ~100x a
+    HoC * eta) / P. Chemical energy density (~31 MJ/kg for Al, ~16.4 MJ/kg for its stoichiometric oxygen mix) is ~18x a
     battery, so this genuinely buys minutes -- the honest cost is fuel-flow mass."""
     return fuel_kg * energy_density_j_kg * eff / power_w if power_w > 0 else float("inf")
 
 
-def blade_radiant_flux_w_m2(blade_power_w, length_m, standoff_m, forward_frac):
-    """Radiant flux reaching the wielder's hand from the glowing blade itself
-    (NOT the hilt): treat the blade as a line source of power radiating to a
-    point at `standoff_m`; a dielectric sheath re-vectors `forward_frac` of it
-    away. The residual is what still cooks the user -- the honest limit of the
-    'cool grip' (the grip is cool; the metre of plasma next to it is not)."""
+def blade_radiant_flux_w_m2(blade_power_w, length_m, standoff_m, forward_frac,
+                             axial_offset_m=None):
+    """Upper-envelope radiant flux at the wielder's hand from the glowing blade.
+
+    The blade is treated as a uniform line source. Rather than spreading its
+    power evenly over a notional cylinder (which averages away the hot nearest
+    end), integrate the inverse-square contribution along the finite line:
+    q = (P_side/L)/(4 pi rho) * [atan((L+a)/rho) + atan(a/rho)], where rho is
+    perpendicular standoff and a is the axial distance behind the blade root.
+    This is a scalar/no-cosine upper envelope for a small receiver; orientation
+    can reduce it, but never makes the exposure safe. If only a scalar standoff
+    is supplied it is conservatively interpreted as rho with a=0."""
     side_power = blade_power_w * (1.0 - forward_frac)
-    area = 2 * math.pi * standoff_m * length_m           # cylinder around the hand's arc
-    return side_power / area if area > 0 else float("inf")
+    if length_m <= 0 or standoff_m <= 0:
+        return float("inf")
+    rho = max(standoff_m, 1e-9)
+    a = max(0.0, 0.0 if axial_offset_m is None else axial_offset_m)
+    power_per_len = side_power / length_m
+    angular_factor = (math.atan((length_m + a) / rho) + math.atan(a / rho))
+    return power_per_len * angular_factor / (4.0 * math.pi * rho)
+
+
+def blade_hand_standoff_components_m(blade_d_mm=None, glove_t_mm=None):
+    """(radial, axial) closest-approach components from blade edge to glove."""
+    blade_d_mm = DIMS["blade_d_mm"] if blade_d_mm is None else blade_d_mm
+    glove_t_mm = 3.35 if glove_t_mm is None else glove_t_mm
+    radial_gap_m = (DIMS["grip_od_mm"] * MM / 2.0 + glove_t_mm * MM
+                    - blade_d_mm * MM / 2.0)
+    axial_gap_m = (DIMS["head_len_mm"] - DIMS["aperture_z_mm"]) * MM
+    return max(radial_gap_m, 1e-6), max(axial_gap_m, 0.0)
+
+
+def blade_hand_standoff_m(blade_d_mm=None, glove_t_mm=None):
+    """Euclidean closest approach from the blade edge to the gloved hand."""
+    radial_gap_m, axial_gap_m = blade_hand_standoff_components_m(blade_d_mm, glove_t_mm)
+    return math.hypot(radial_gap_m, axial_gap_m)
 
 
 def dense_beam_photon_pressure(target_density_m3, wavelength_m):
@@ -3225,7 +3618,10 @@ def full_system_report():
                                              PHYS["chem_heat_of_combustion_j_kg"], PHYS["chem_to_arc_eff"])
 
     # Barrier 5: residual radiant flux to the user (sun is ~1360 W/m^2 for scale)
-    flux = blade_radiant_flux_w_m2(p_arc, L, PHYS["blade_standoff_m"], PHYS["sheath_forward_frac"])
+    rho_hand, axial_hand = blade_hand_standoff_components_m(PHYS["arc_blade_dia_mm"], 3.35)
+    standoff_m = math.hypot(rho_hand, axial_hand)
+    flux = blade_radiant_flux_w_m2(p_arc, L, rho_hand, PHYS["sheath_forward_frac"],
+                                   axial_offset_m=axial_hand)
     suns = flux / 1360.0
 
     # Barrier 1: density route (power-prohibitive) vs magnetic route (efficient)
@@ -3233,20 +3629,21 @@ def full_system_report():
     p_dense_beam = i_dense * math.pi * r ** 2
 
     barriers = [
-        ("1 Solid light (dense photon-plasma)", "SOLVED-REDEFINED",
-         f"magnetic Z-pinch pressure {eng['p_mag_pa']/1000:.0f} kPa + radiation gives "
-         f"{eng['solid_percent']:.0f}% 'solid' (effective shear-LIKE >10 kPa on a slow push). "
-         f"Pushing photon density to {PHYS['dense_photon_target_m3']:.0e}/m^3 would add "
-         f"{p_rad_dense/1000:.0f} kPa but costs {p_dense_beam/1e6:.0f} MW -- so the magnetic route wins"),
+        ("1 Solid light (dense photon-plasma)", "WALL",
+         f"magnetic pressure {eng['p_mag_pa']/1000:.0f} kPa is only a confinement stress reference "
+         f"({eng['solid_percent']:.0f}% of an arbitrary tactile scale), with zero static shear. "
+         f"Thermal photon density is {eng['photon_density_m3']:.1e}/m^3, below target. Reaching "
+         f"{PHYS['dense_photon_target_m3']:.0e}/m^3 as a directed beam would cost "
+         f"{p_dense_beam/1e6:.0f} MW -- and would still not be rigid"),
         ("2 Plasma instability (kink/sausage)", "FRONTIER",
-         f"growth rate gamma = v_A/a = {gamma:.1e} Hz (v_A={v_a/1000:.0f} km/s); active feedback at "
+         f"growth rate gamma ~ v_A/(2 pi a) = {gamma:.1e} Hz (v_A={v_a/1000:.0f} km/s); active feedback at "
          f"{PHYS['feedback_bandwidth_hz']:.0e} Hz over {PHYS['stab_control_channels']} channels -> "
          f"margin {stab:.0f}x. Stabilisable IN PRINCIPLE (as tokamaks do at kHz); GHz control of a "
          f"metre free-air arc is beyond today's tech -- FRONTIER, not forbidden"),
-        ("3 Energy density / runtime", "SOLVED-REAL",
+        ("3 Energy density / runtime", "PARTIAL",
          f"chemical primary (metal fuel, {PHYS['chem_heat_of_combustion_j_kg']/1e6:.0f} MJ/kg ~= "
-         f"{PHYS['chem_heat_of_combustion_j_kg']/3.6e6:.1f} kWh/kg, ~100x a battery): "
-         f"{hilt_chem_s:.0f} s on {PHYS['hilt_fuel_kg']:.1f} kg hilt fuel, "
+         f"{PHYS['chem_heat_of_combustion_j_kg']/3.6e6:.1f} kWh/kg, ~18x a battery): "
+         f"{hilt_chem_s:.1f} s on {PHYS['hilt_fuel_kg']:.1f} kg hilt fuel, "
          f"{pack_chem_s/60:.1f} min on {PHYS['backpack_fuel_kg']:.0f} kg backpack + supercap peaks"),
         ("4 Current return / safety", "FRONTIER",
          "coaxial return (inner current out, outer sheath back -- real coaxial-plasma-gun geometry) or a "
@@ -3255,7 +3652,7 @@ def full_system_report():
         ("5 Heat radiated at the user", "PARTIAL",
          f"grip stays <45 C (real stack). But the BLADE radiates: even with a sheath re-vectoring "
          f"{PHYS['sheath_forward_frac']*100:.0f}% forward, ~{flux/1000:.0f} kW/m^2 (~{suns:.0f} suns) still "
-         f"reaches the hand at {PHYS['blade_standoff_m']*100:.0f} cm. Mitigated, not eliminated -- honest"),
+         f"reaches the hand at {standoff_m*100:.1f} cm closest approach. Mitigated, not eliminated -- honest"),
         ("6 Handheld fusion", "DROPPED",
          "pure p-B11 fusion is dropped for the saber (never net-energy); the chemical primary is the "
          "baseline. Micro-fusion assist only IF that breakthrough is later assumed"),
@@ -3264,22 +3661,23 @@ def full_system_report():
     n_frontier = sum(1 for _, s, _ in barriers if s in ("FRONTIER", "PARTIAL"))
     return dict(
         barriers=barriers, n_real=n_real, n_frontier=n_frontier, n_total=len(barriers),
-        gamma_hz=gamma, v_alfven_m_s=v_a, stab_margin=stab,
+        gamma_hz=gamma, gamma_inverse_time_s=v_a / r if r > 0 else float("inf"),
+        v_alfven_m_s=v_a, stab_margin=stab,
         hilt_chem_s=hilt_chem_s, pack_chem_s=pack_chem_s,
-        radiant_flux_w_m2=flux, radiant_suns=suns,
+        radiant_flux_w_m2=flux, radiant_suns=suns, radiant_standoff_m=standoff_m,
         dense_p_rad_pa=p_rad_dense, dense_beam_power_w=p_dense_beam,
         i_design_a=i, solid_percent=eng["solid_percent"], p_arc_w=p_arc,
     )
 
 
 def optimize_system(iters=None, seed=117):
-    """Parameter-space search (a stand-in for the '10M-agent optimisation loop')
-    over blade current, diameter, plasma density and feedback bandwidth, scoring
-    each candidate by 'solid %' subject to the REAL constraints: the column must
-    be Bennett-confined, the active feedback must beat the MHD growth rate
-    (stability), and the self-contained runtime must clear the minimum. Returns
-    the best DISCOVERED regime -- honestly, the best point in the sampled space,
-    not a magic solution."""
+    """Parameter-space sensitivity scan over blade current, diameter, plasma
+    density and feedback bandwidth. Candidates must satisfy the simplified
+    Bennett-confinement, feedback-margin and runtime-arithmetic constraints.
+    Among those, the scan minimises arc power rather than maximising the
+    fictitious 'solid' metric. This is a constraint/sensitivity study only --
+    current return, heat, mass, user exposure and real MHD control are absent,
+    so the result is not a buildable operating point."""
     iters = PHYS["system_search_iters"] if iters is None else iters
     rng = random.Random(seed)
     best = None
@@ -3305,12 +3703,15 @@ def optimize_system(iters=None, seed=117):
             continue                                    # not self-contained
         p_mag = magnetic_pressure_pa(b)
         p_rad = radiation_pressure_pa(p_arc / (math.pi * rad ** 2), 1.0)
-        solid = solid_pct(p_mag + p_rad)
-        score = solid                                   # maximise solid % within the feasible set
+        solid = solid_pct(p_mag + p_rad)                # tactile-pressure reference only
+        score = -p_arc                                  # minimise power within the toy feasible set
         if best is None or score > best["score"]:
             best = dict(score=score, current_a=i_a, dia_mm=dia_mm, density_m3=dens,
                         feedback_hz=fb_hz, solid_pct=solid, p_arc_w=p_arc,
-                        runtime_s=runtime, stab_margin=stabilization_margin(fb_hz, gamma))
+                        runtime_s=runtime, stab_margin=stabilization_margin(fb_hz, gamma),
+                        objective="minimise arc power subject to simplified constraints",
+                        pressure_reference_not_solidity=True,
+                        demonstrated_hardware=False)
     return best or dict(score=0.0, solid_pct=0.0, note="no feasible point found")
 
 
@@ -3334,10 +3735,10 @@ def full_feasibility_report(blade_len_m=None, blade_d_mm=None, plasma_temp_k=Non
     i_column = column_intensity(PHYS["laser_power_w"], blade_d_m)
     col_below_lo, col_ratio_lo = breakdown_margin(i_column)
 
-    p_rad, area = blade_power_budget(blade_len_m, blade_d_m, plasma_temp_k, PHYS["emissivity"])
+    p_rad, area = blade_power_budget(blade_len_m, blade_d_m, plasma_temp_k, PHYS["blade_emissivity_upper"])
 
     e_form, e_sus = laser_power_budget()
-    runtime_h = supercap_runtime_hours(PHYS["supercap_energy_wh"], e_sus)
+    runtime_h = supercap_runtime_hours(PHYS["energy_bank_wh"], e_sus)
 
     # Real cylindrical-shell area for each layer (not a placeholder): the
     # graphene spreader lines the head, the aerogel/MLI/outer-aerogel/shell
@@ -3372,26 +3773,49 @@ def full_feasibility_report(blade_len_m=None, blade_d_mm=None, plasma_temp_k=Non
 
     # --- Internal chemical photon engine (replaces the Orbitron fusion pod) -
     emitter_area = cylinder_surface_area(DIMS["combustor_len_mm"] * MM, DIMS["combustor_d_mm"] * MM)
-    p_chem = chem_emitter_optical_power_w(PHYS["chem_chamber_temp_k"], emitter_area, PHYS["emissivity"])
-    fuel_flow = chem_fuel_flow_kg_s(p_chem, PHYS["chem_eta_photon"], PHYS["chem_heat_of_combustion_j_kg"])
+    p_blackbody = chem_emitter_optical_power_w(PHYS["chem_chamber_temp_k"], emitter_area, PHYS["combustor_emissivity"])
+    rt_length = helix_path_length_m(DIMS["cavity_coil_od_mm"] * MM, DIMS["cavity_turns"], DIMS["cavity_pitch_mm"] * MM)
+    direct_fraction = cavity_direct_blackbody_fraction(
+        PHYS["chem_chamber_temp_k"], wl_m, rt_length, PHYS["cavity_mirror_R"])
+    # A passive high-finesse cavity accepts only an absurdly narrow slice of
+    # blackbody radiation. The coherent input therefore comes from an assumed
+    # combustion-pumped laser-gain/conversion stage at the optimistic
+    # pump-to-coherent efficiency in PHYS, not directly from the blackbody.
+    p_chem = p_blackbody * PHYS["chem_pump_to_coherent_eff"]
+    eta_coherent = chem_overall_photon_efficiency()
+    fuel_flow = chem_fuel_flow_kg_s(p_chem, eta_coherent, PHYS["chem_heat_of_combustion_j_kg"])
     total_reactant_kg = DIMS["cartridges"] * DIMS["cartridge_mass_g"] / 1000.0
     chem_runtime_s = reactant_runtime_s(total_reactant_kg, fuel_flow)
     finesse = cavity_finesse(PHYS["cavity_mirror_R"])
-    rt_length = helix_path_length_m(DIMS["cavity_coil_od_mm"] * MM, DIMS["cavity_turns"], DIMS["cavity_pitch_mm"] * MM)
     tau_intrinsic = cavity_photon_lifetime_s(rt_length, PHYS["cavity_mirror_R"])
-    tau_eff = slow_light_lifetime_s(tau_intrinsic, PHYS["slow_light_factor"])
-    dump_energy = cavity_dump_energy_j(p_chem, tau_eff)
+    slow_len_m = DIMS["phc_chip_d_mm"] * MM
+    slow_eff_factor = slow_light_effective_factor(
+        PHYS["slow_light_factor"], slow_len_m, rt_length)
+    tau_eff = slow_light_lifetime_s(
+        tau_intrinsic, PHYS["slow_light_factor"], slow_len_m, rt_length)
+    t_charge = charge_time_s(tau_eff, PHYS["cavity_charge_lifetimes"])
+    charge_fill = cavity_charge_fill_fraction(t_charge, tau_eff)
+    dump_energy = cavity_dump_energy_j(p_chem, tau_eff) * charge_fill
     dump_peak_power = cavity_dump_peak_power_w(dump_energy, PHYS["shutter_open_s"])
-    t_charge = charge_time_s(tau_eff)
     rep_rate = repetition_rate_hz(t_charge)
     appears_continuous = flicker_appears_continuous(rep_rate, PHYS["human_flicker_fusion_hz"])
     pulses_available = chem_runtime_s / t_charge if t_charge > 0 else 0.0
     dump_column_intensity = column_intensity(dump_peak_power, blade_d_m)
-    dump_below_threshold, dump_ratio_to_threshold = breakdown_margin(dump_column_intensity)
+    dump_below_threshold, dump_ratio_to_threshold = breakdown_margin(
+        dump_column_intensity, pulse_s=PHYS["shutter_open_s"])
+    air_bd_lo, air_bd_hi = air_breakdown_band_w_m2(PHYS["shutter_open_s"])
+    breakdown_area_m2 = dump_peak_power / air_bd_lo if air_bd_lo > 0 else 0.0
+    breakdown_spot_d_m = 2.0 * math.sqrt(breakdown_area_m2 / math.pi) if breakdown_area_m2 > 0 else 0.0
 
     # --- Engine-bay heat rejection: waste heat, heat pipes, radiator, buffer
-    waste_heat_w, p_chem_input_w = engine_waste_heat_w(p_chem, PHYS["chem_eta_photon"])
-    captured_w = waste_heat_w * PHYS["heat_pipe_capture_frac"]
+    waste_heat_w, p_chem_input_w = engine_waste_heat_w(p_chem, eta_coherent)
+    captured_goal_w = waste_heat_w * PHYS["heat_pipe_capture_frac"]
+    heat_pipe_capacity_w = (DIMS["heat_pipe_count"]
+                            * PHYS["heat_pipe_capacity_each_w"])
+    captured_w = min(captured_goal_w, heat_pipe_capacity_w)
+    heat_pipe_capture_effective_frac = (captured_w / waste_heat_w
+                                        if waste_heat_w > 0 else 0.0)
+    heat_pipe_capacity_ok = heat_pipe_capacity_w >= captured_goal_w
     parasitic_w = waste_heat_w - captured_w
 
     fin_len = DIMS["radiator_fin_len_mm"] * MM
@@ -3403,8 +3827,17 @@ def full_feasibility_report(blade_len_m=None, blade_d_mm=None, plasma_temp_k=Non
     radiator_area = n_fins * fin_area_each + bare_area
     radiator_capacity_w = radiator_dissipation_w(radiator_area, PHYS["radiator_temp_k"], PHYS["T_amb_K"],
                                                   PHYS["radiator_emissivity"], PHYS["radiator_h_conv_w_m2k"])
-    fusion_cooling_w = PHYS.get("fusion_active_cooling_w", 0.0)
-    net_to_buffer_w = max(0.0, captured_w - radiator_capacity_w - fusion_cooling_w)
+    # Baseline honesty: no undemonstrated microfusion brick, hence no fusion-
+    # powered active cooling. The 700 W value remains available only to class
+    # builds that explicitly opt into the ASSUMED reactor what-if.
+    fusion_cooling_w = 0.0
+    # Energy conservation does not care whether heat first travels through a
+    # heat pipe or leaks locally: every waste watt must either be rejected or
+    # be stored in the buffer/structure. Capture fraction affects hot spots
+    # and whether the radiator can be used effectively, but the total thermal
+    # load is the full waste stream minus actual rejection.
+    net_before_active_cooling_w = max(0.0, waste_heat_w - radiator_capacity_w)
+    net_to_buffer_w = max(0.0, net_before_active_cooling_w - fusion_cooling_w)
     buffer_capacity_j = thermal_buffer_capacity_j(PHYS["buffer_mass_kg"], PHYS["buffer_cp_j_kgk"],
                                                    PHYS["buffer_delta_t_max_k"])
     thermal_runtime_s = thermally_limited_runtime_s(buffer_capacity_j, net_to_buffer_w)
@@ -3437,23 +3870,59 @@ def full_feasibility_report(blade_len_m=None, blade_d_mm=None, plasma_temp_k=Non
         i_column=i_column, column_below_threshold=col_below_lo,
         column_ratio_to_threshold=col_ratio_lo,
         blade_p_rad_w=p_rad, blade_area_m2=area,
+        blade_rad_is_blackbody_upper_bound=True,
         e_form_w=e_form, e_sus_w=e_sus, runtime_h=runtime_h,
         dT_stack_k=dT_stack, r_total_k_per_w=r_total,
         ratio_solid=ratio_solid, n_c_solid=n_c,
-        p_chem_w=p_chem, fuel_flow_kg_s=fuel_flow, chem_runtime_s=chem_runtime_s,
+        p_chem_w=p_chem, p_blackbody_w=p_blackbody,
+        pump_to_coherent_eff=PHYS["chem_pump_to_coherent_eff"],
+        chem_eta_overall=eta_coherent,
+        direct_cavity_blackbody_fraction=direct_fraction,
+        direct_fraction_is_spectral_upper_bound=True,
+        direct_cavity_coupled_w=p_blackbody * direct_fraction,
+        cavity_roundtrip_status=("OPTIMISTIC -- mirror_R is treated as effective round-trip survival; "
+                                 "a many-reflection folded cavity would compound additional losses"),
+        coherent_source_status=("FRONTIER -- a handheld combustion-pumped laser/gain "
+                                "stage at this efficiency is not demonstrated"),
+        combustion_feed_status=("FRONTIER -- dense Al + liquid-O2-class reactant storage/feed "
+                                "is volume-closed but controlled non-detonating combustion "
+                                "and cryogenic handling are not demonstrated"),
+        crucible_chemical_status=("WALL -- HfC has a melting-point margin, but oxidation, creep, "
+                                  "thermal shock and compatible containment in an Al/O2 flame at "
+                                  "3800 K are not demonstrated; melt margin alone is not viability"),
+        fuel_flow_kg_s=fuel_flow, chem_runtime_s=chem_runtime_s,
         cavity_finesse=finesse, cavity_tau_intrinsic_s=tau_intrinsic, cavity_tau_eff_s=tau_eff,
+        slow_light_segment_len_m=slow_len_m,
+        slow_light_fill_fraction=(slow_len_m / rt_length if rt_length > 0 else 0.0),
+        slow_light_effective_factor=slow_eff_factor,
         cavity_dump_energy_j=dump_energy, cavity_dump_peak_power_w=dump_peak_power,
-        charge_time_s=t_charge, rep_rate_hz=rep_rate, appears_continuous=appears_continuous,
+        charge_time_s=t_charge, charge_lifetimes=PHYS["cavity_charge_lifetimes"],
+        charge_fill_fraction=charge_fill,
+        rep_rate_hz=rep_rate, appears_continuous=appears_continuous,
         pulses_available=pulses_available,
         dump_column_intensity_w_m2=dump_column_intensity,
+        air_breakdown_lo_w_m2=air_bd_lo, air_breakdown_hi_w_m2=air_bd_hi,
+        breakdown_spot_d_mm=breakdown_spot_d_m * 1000.0,
         dump_reionizes_full_column=(not dump_below_threshold), dump_ratio_to_threshold=dump_ratio_to_threshold,
+        dump_reionizes_seed_filament=breakdown_spot_d_m > 0.001,
         power_shortfall=(p_rad / e_sus) if e_sus > 0 else float("inf"),
+        blade_vs_chem_coherent_shortfall=(p_rad / p_chem) if p_chem > 0 else float("inf"),
+        blade_vs_blackbody_shortfall=(p_rad / p_blackbody) if p_blackbody > 0 else float("inf"),
         mli_eps_eff=mli_eps_eff, dT_mli_grip_k=dT_mli_grip,
         waste_heat_w=waste_heat_w, p_chem_input_w=p_chem_input_w,
-        captured_w=captured_w, parasitic_w=parasitic_w,
+        captured_goal_w=captured_goal_w, captured_w=captured_w,
+        heat_pipe_capacity_w=heat_pipe_capacity_w,
+        heat_pipe_capture_effective_frac=heat_pipe_capture_effective_frac,
+        heat_pipe_capacity_ok=heat_pipe_capacity_ok,
+        heat_pipe_status=("FRONTIER -- four 3 mm heat pipes cannot transport tens of kW; "
+                          "even an optimistic kW-class total falls far short"),
+        parasitic_w=parasitic_w,
         radiator_area_m2=radiator_area, radiator_capacity_w=radiator_capacity_w,
-        net_to_buffer_w=net_to_buffer_w, buffer_capacity_j=buffer_capacity_j,
+        net_to_buffer_w=net_to_buffer_w,
+        net_before_active_cooling_w=net_before_active_cooling_w,
+        buffer_capacity_j=buffer_capacity_j,
         fusion_active_cooling_w=fusion_cooling_w,
+        fusion_active_cooling_optional_w=PHYS.get("fusion_active_cooling_w", 0.0),
         thermal_runtime_s=thermal_runtime_s, engine_runtime_s=engine_runtime_s,
         dT_engine_bay_k=dT_engine_bay,
     )
@@ -3466,22 +3935,30 @@ def full_feasibility_report(blade_len_m=None, blade_d_mm=None, plasma_temp_k=Non
 
 def _tube_between(p0, p1, r, seg=8, color=(200, 200, 200)):
     """A simple round tube (fiber, umbilical cable, standoff) between two 3D
-    points, built by generating a cylinder along +Z then rotating/translating
-    it onto the p0->p1 segment."""
+    points, generated directly in the segment's local basis. This is the hot
+    geometry primitive (hundreds of calls per hilt), so it avoids building a
+    temporary Python-list cylinder and rotating it afterwards."""
     p0 = np.asarray(p0, dtype=float); p1 = np.asarray(p1, dtype=float)
     d = p1 - p0
     length = float(np.linalg.norm(d))
     if length < 1e-9:
         return [], []
-    v, f = _solid_cylinder(r, 0.0, length, seg=seg)
-    v = np.asarray(v, dtype=float)
     z_axis = d / length
     ref = np.array([0.0, 0.0, 1.0]) if abs(z_axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
     x_axis = np.cross(ref, z_axis); x_axis /= np.linalg.norm(x_axis)
     y_axis = np.cross(z_axis, x_axis)
-    rot = np.column_stack([x_axis, y_axis, z_axis])
-    v = v @ rot.T + p0
-    return v.tolist(), f
+    seg = max(6, int(seg))
+    ang = np.linspace(0, 2 * np.pi, seg, endpoint=False)
+    ring_offsets = r * (np.cos(ang)[:, None] * x_axis + np.sin(ang)[:, None] * y_axis)
+    verts = np.vstack((p0 + ring_offsets, p1 + ring_offsets, p0, p1)).tolist()
+    c0, c1 = 2 * seg, 2 * seg + 1
+    faces = []
+    for i in range(seg):
+        a, b = i, (i + 1) % seg
+        faces.append((a, b, seg + b, seg + a))
+        faces.append((c0, b, a))
+        faces.append((c1, seg + a, seg + b))
+    return verts, faces
 
 
 def _helix_tube(coil_r, tube_r, turns, pitch, n_seg=120, tube_seg=8):
@@ -3533,18 +4010,19 @@ def _apply_exploded_layout(parts, axis_len, shell_keys=frozenset()):
     return parts
 
 
-def build_hilt(spec=None):
-    """The hand-held prop: front tip (z=0) to pommel rear, all in metres, to
+def _build_hilt_geometry(spec=None):
+    """Build the hand-held prop geometry from primitives. ``build_hilt`` is
+    the public cached/clone wrapper; this function is the expensive generator.
+    The hand-held prop: front tip (z=0) to pommel rear, all in metres, to
     real scale. Returns (parts, z_end, blade_r). See DIMS for every source
     dimension.
 
     With `spec=None` this is the flagship reference build (all hardware).
-    With a HILT_CLASSES spec dict it is the SAME engineering build faithfully
-    miniaturised by spec["scale"] -- a true scale model, every radius, length
-    and position multiplied -- with the class's hardware flags honoured:
-    cone=False omits the heat-director cone, glove=False omits the grip
-    gauntlet, fusion=False omits the pommel reactor. A class that does not
-    carry a subsystem genuinely lacks those parts."""
+    With a HILT_CLASSES spec dict it is a LABELLED VISUAL SCALE STUDY: every
+    radius, length and position is multiplied by spec["scale"] and hardware
+    flags are honoured. Fixed wall/insulation manufacturing floors do NOT
+    shrink that way in reality, so feasibility is governed by the separate
+    mass/thermal/packaging audit rather than by this rendering."""
     parts = []
 
     head_len = DIMS["head_len_mm"] * MM
@@ -3587,7 +4065,7 @@ def build_hilt(spec=None):
     v, f = _box(0, 0, phc_z, w, dd, t)
     parts.append(Part("phc", "Photonic-Crystal Microcavity (WS2/CsPbBr3)",
                        [Mesh(v, f, C_PHC_CHIP, "PhC microcavity chip")],
-                       [f"true size {DIMS['micro_plate_um']:.0f} um microplate -- see SHOWCASE (key 6)",
+                       [f"{DIMS['phc_chip_w_mm']:.0f} mm substrate carrying the {DIMS['micro_plate_um']:.0f} um active microplate -- see SHOWCASE (key 6)",
                         f"lattice a={DIMS['micro_lattice_nm']:.0f} nm, hole d={DIMS['micro_hole_nm']:.0f} nm"],
                        order=10, explode=(0, 0, -0.04)))
 
@@ -3610,7 +4088,7 @@ def build_hilt(spec=None):
                         f"{_bufr['taper_periods']:.0f} periods",
                         f"n_g {_bufr['n_g_in']:.0f} -> {_bufr['n_g_max']:.0f} -> v_g = 0 (EIT dark state)",
                         f"holds {_bufr['n_held_m3']:.1e} m^-3 = "
-                        f"{_bufr['gas_pressure_pa']/1000:.0f} kPa -- see BUFFER view (key 3)",
+                        f"pressure reference {_bufr['gas_pressure_pa']/1000:.0f} kPa, no static shear -- see BUFFER view (key 3)",
                         f"needs >= {_bufr['channels_needed']:.0f} parallel channels for the "
                         f"{PHYS['laser_power_w']:.0f} W pump"],
                        order=11, explode=(0, 0, -0.055)))
@@ -3660,11 +4138,12 @@ def build_hilt(spec=None):
                        [f"OD {DIMS['head_od_mm']:.0f} mm, len {DIMS['head_len_mm']:.0f} mm, {PHYS['shell_name']}"],
                        order=13, explode=(0, 0, -0.10)))
 
-    # ---- spiral glass housing (OAM twist, piezo-actuated, in synch with ----
-    # the PhC microcavity): N-arm borosilicate spiral wound around the head's
-    # optical path, 3 lattice rings + a piezoelectric base ring that rotates
-    # the whole stack during the chemical pulse. The stored photons carry
-    # orbital angular momentum; the blade leaves the hilt TWISTED.
+    # ---- spiral glass housing (OAM twist, piezo-actuated alignment): -------
+    # N-arm borosilicate spiral wound around the head's optical path, 3
+    # lattice rings + a piezoelectric base ring for alignment/modulation.
+    # Its SPATIAL helix matches the PhC pitch; it does not mechanically chase
+    # the GHz optical phase front. Stored photons carry OAM; the blade leaves
+    # the hilt TWISTED.
     _oam = oam_binding_synch_report()
     _n_arms = PHYS.get("hilt_spiral_arms", 3)
     _glass_n = PHYS.get("hilt_spiral_glass_n", 1.52)
@@ -3712,11 +4191,11 @@ def build_hilt(spec=None):
                        [Mesh(v, f, C_LENS, "spiral glass housing"),
                         Mesh(pv, pf, C_ELECTRONICS, "piezoelectric actuator ring")],
                        [f"{_n_arms}-arm borosilicate spiral, n={_glass_n:.2f}",
-                        f"twist rate {_oam['twist_rate_rev_m']:.0f} rev/m = matches PhC (l={_oam['topological_charge']})",
-                        "piezoelectrically actuated: rotates with the crystal during the chemical pulse",
+                        f"structural/display twist {_oam['twist_rate_rev_m']:.0f} rev/m (not the optical phase pitch)",
+                        "piezoelectric alignment/modulation only; bulk phase tracking impossible",
                         "3 inner lattice rings + piezo actuator base ring",
-                        "OAM conserved through EIT dark state -> binding holds during reaction",
-                        "the blade emerges as a TWISTED shaft, not a straight beam"],
+                        "OAM storage is demonstrated only in controlled cryogenic EIT, not this combustion hilt",
+                        "blade vortex surface is a visual mnemonic, not literal solid corkscrew light"],
                        order=14, explode=(0, 0, -0.09)))
 
     # ---- graphene-diamond thermal spreader (lines the head, high-k) -------
@@ -3872,13 +4351,10 @@ def build_hilt(spec=None):
         _stv, _stf = _annulus(_gr + 0.0007, _gr, _rz - 0.0008, _rz + 0.0008, seg=54)
         _st_chunks.append((_stv, _stf))
     _stv, _stf = _combine(_st_chunks)
-    _pz = (_gz0 + _gz1) / 2.0
-    _pelv, _pelf = _annulus(_gr + 0.0009, _gr, _pz - 0.004, _pz + 0.004, seg=54)
     _cv, _cf = _frustum(_gr + 0.0035, _gr + 0.0025, _gr - 0.0005, _gr - 0.0015,
                         _gz1, _gz1 + DIMS["glove_cuff_len_mm"] * MM * 0.35, seg=54)
     parts.append(Part("gauntlet", "Thermal Glove (4-ply fabric, NFPA-1971-style)",
                        _gmeshes + [Mesh(_stv, _stf, C_GLOVE_OUTER, "stitched grip-texture rings"),
-                                   Mesh(_pelv, _pelf, C_ELECTRONICS, "Peltier micro-cooler band"),
                                    Mesh(_cv, _cf, C_GLOVE_OUTER, "flared cuff (wrist)")],
                        [f"{_glv['t_total_mm']:.1f} mm fabric, {_glv['gsm_total']*1000:.0f} g/m2, "
                         f"{_glv['mass_kg']*1000:.0f} g",
@@ -3888,11 +4364,11 @@ def build_hilt(spec=None):
                         "(NFPA-1971 2 cal/cm2-s method)",
                         f"{_glv['t_contact_burn_s']:.0f} s to burn touching the "
                         f"{PHYS['radiator_temp_k']:.0f} K fin pack",
-                        f"blade-flux rating: {_glv['t_blade_burn_s']:.2f} s to burn at full "
-                        "output -- distance is the real shield (stated)",
+                        f"blade-flux rating: outer face fails in {_glv['t_blade_outer_degrade_s']:.3f} s "
+                        "at full output -- distance is the real shield (stated)",
                         f"hand side over the grip: {_glv['hand_temp_c']:.0f} C",
-                        f"Peltier band {PHYS['gauntlet_active_cooling_w']:.0f} W "
-                        "(optional active assist)"],
+                        "passive baseline: no fantasy 50 W Peltier band; active",
+                        "cooling is audited separately and rejected for heat-sinking"],
                        order=21, explode=(0, 0.02, 0.0)))
 
     # ---- driver electronics board ------------------------------------------
@@ -3910,7 +4386,9 @@ def build_hilt(spec=None):
     sc_l = DIMS["supercap_len_mm"] * MM
     v, f = _solid_cylinder(sc_r, sc_z - sc_l / 2, sc_z + sc_l / 2, seg=36)
     parts.append(Part("supercap", "Supercapacitor / Li-ion Bank", [Mesh(v, f, C_SUPERCAP, "power bank")],
-                       [f"{PHYS['supercap_energy_wh']:.0f} Wh, dia {DIMS['supercap_d_mm']:.0f} mm",
+                       [f"{PHYS['energy_bank_wh']:.0f} Wh, equivalent-volume conformal cell array",
+                        f"visual proxy dia {DIMS['supercap_d_mm']:.0f} mm; packaging audit uses "
+                        f"{PHYS['pack_wh_per_l']:.0f} Wh/L",
                         "baseline continuous power; the internal engine assists in pulsed bursts"],
                        order=19, explode=(0, 0, 0.05)))
 
@@ -3968,7 +4446,7 @@ def build_hilt(spec=None):
             p2 = (ring_r * math.cos(a1), ring_r * math.sin(a1), ring_z)
             _iec_chunks.append(_tube_between(p1, p2, 0.0003, seg=6))
     v_iec, f_iec = _combine(_iec_chunks)
-    parts.append(Part("fusion_reactor", "Minuscule p-B11 Fusion Reactor (aneutronic, powers the binding)",
+    parts.append(Part("fusion_reactor", "Assumed Minuscule p-B11 Fusion Reactor (aneutronic)",
                        [Mesh(v_shell, f_shell, C_BL_CHAMBER, "reactor shell"),
                         Mesh(v_core, f_core, C_BL_CHAMBER, "fusion core (glowing)"),
                         Mesh(v_iec, f_iec, C_ELECTRONICS, "IEC electrode grid")],
@@ -3982,9 +4460,10 @@ def build_hilt(spec=None):
                         "aneutronic: p + 11B -> 3 alpha + 8.7 MeV (no neutrons)",
                         "waste: helium -> heat pipes -> radiator (no activation)",
                         "IEC grid: 3 electrostatic confinement electrode rings",
-                        "ROLE: chemical engine creates light; fusion powers the BINDING "
-                        "(EIT hold + PhC active tuning)",
-                        f"power multiplier: {_fus['power_multiplier']:.2f}x over chemical alone",
+                        "ROLE: chemical engine creates light; ASSUMED fusion powers "
+                        "EIT hold + PhC active tuning",
+                        "STATUS: what-if only -- handheld net-energy p-B11 is undemonstrated",
+                        f"auxiliary electric power: {_fus['p_electric_w']:.0f} W what-if",
                         f"{'FITS' if _fus['fits_in_pommel'] else 'TOO LARGE'} in pommel, "
                         f"{'fightable' if _fus['is_fightable'] else 'too heavy'}"],
                        order=22, explode=(0, 0, 0.12)))
@@ -4034,8 +4513,75 @@ def build_hilt(spec=None):
                 w = np.vstack([m.world_verts() for m in p.meshes])
                 d = (w.max(axis=0) - w.min(axis=0)) * 1000.0
                 p.specs.append(
-                    f"scale {s:.2f}x build -- true size "
-                    f"{d[0]:.1f} x {d[1]:.1f} x {d[2]:.1f} mm")
+                    f"visual scale {s:.2f}x study -- rendered envelope "
+                    f"{d[0]:.1f} x {d[1]:.1f} x {d[2]:.1f} mm; "
+                    "fixed wall/insulation floors are audited in --hilt-classes")
+    return parts, z_end, blade_r
+
+
+_HILT_PROTO = None
+
+
+def _clone_parts_shallow(parts):
+    """Clone the logical part/mesh graph while sharing immutable vertex and
+    face arrays. Scaling rebinds ``verts``/``pivot``/``explode`` rather than
+    mutating them, and rendering never writes geometry, so this is safe and is
+    orders of magnitude cheaper than regenerating thousands of tube facets."""
+    out = []
+    for p in parts:
+        meshes = [Mesh(m.verts, m.faces, m.color, m.name, m.group,
+                       m.pivot, m.spin, m.alpha) for m in p.meshes]
+        out.append(Part(p.key, p.name, meshes, list(p.specs), p.order,
+                        np.array(p.explode, copy=True)))
+    return out
+
+
+def build_hilt(spec=None):
+    """The hand-held prop: front tip (z=0) to pommel rear, all in metres, to
+    real scale. Returns (parts, z_end, blade_r).
+
+    The flagship geometry is generated once and cloned for the weight-class
+    ladder. This is a semantics-preserving performance optimisation: class
+    builds still apply the same hardware drops, labelled visual-scale
+    miniaturisation, measured-envelope annotations and finite geometry checks
+    as before. Engineering feasibility is separately audited volumetrically."""
+    global _HILT_PROTO
+    if _HILT_PROTO is None:
+        _HILT_PROTO = _build_hilt_geometry()
+    proto_parts, z_end, blade_r = _HILT_PROTO
+    parts = _clone_parts_shallow(proto_parts)
+
+    drop = set()
+    # The impossible/undemonstrated microfusion brick is not part of the
+    # non-fictional baseline. It exists only in class builds that explicitly
+    # opt into the ASSUMED what-if (currently class 13).
+    if spec is None or not spec.get("fusion", False):
+        drop.add("fusion_reactor")
+    if spec is not None:
+        if not spec.get("cone", False):
+            drop.add("heat_cone")
+        if not spec.get("glove", False):
+            drop.add("gauntlet")
+    parts = [p for p in parts if p.key not in drop]
+    if spec is not None:
+        s = float(spec.get("scale", 1.0))
+        if s != 1.0:
+            for p in parts:
+                for m in p.meshes:
+                    m.verts = m.verts * s
+                    m.pivot = m.pivot * s
+                p.explode = p.explode * s
+            z_end *= s
+            blade_r *= s
+            for p in parts:
+                if not p.meshes:
+                    continue
+                w = np.vstack([m.world_verts() for m in p.meshes])
+                d = (w.max(axis=0) - w.min(axis=0)) * 1000.0
+                p.specs.append(
+                    f"visual scale {s:.2f}x study -- rendered envelope "
+                    f"{d[0]:.1f} x {d[1]:.1f} x {d[2]:.1f} mm; "
+                    "fixed wall/insulation floors are audited in --hilt-classes")
     return parts, z_end, blade_r
 
 
@@ -4058,12 +4604,19 @@ def _parts_z_span(parts):
     return hi - lo
 
 
+def class_geometry_spec(entry):
+    """Geometry spec for a class entry. Infeasible classes may still carry a
+    labelled visual scale study in ``geom_spec``; it is not an engineering
+    sign-off (that is the ladder/packaging audit's job)."""
+    return entry["spec"] if entry.get("spec") is not None else entry.get("geom_spec")
+
+
 def build_hilt_class(cls):
     """Fully modeled geometry for weight class `cls` (1..13): the same parts
     inventory as the flagship, scaled by the class's miniaturisation factor
     with its hardware flags applied. Returns (parts, z_end, blade_r)."""
     entry = HILT_CLASSES[int(cls) - 1]
-    parts, z_end, blade_r = build_hilt(entry["spec"])
+    parts, z_end, blade_r = build_hilt(class_geometry_spec(entry))
     return parts, z_end, blade_r
 
 
@@ -4073,12 +4626,14 @@ def export_hilt_class_objs(out_dir="export/classes"):
     os.makedirs(out_dir, exist_ok=True)
     paths = []
     for entry in HILT_CLASSES:
-        parts, z_end, blade_r = build_hilt(entry["spec"])
+        gspec = class_geometry_spec(entry)
+        parts, z_end, blade_r = build_hilt(gspec)
         name = f"class_{entry['cls']:02d}_{entry['style'].lower()}_{entry['cap_lb']:.1f}lb"
         path = os.path.join(out_dir, f"{name}.obj")
         with open(path, "w") as fh:
             fh.write(f"# {name} -- class {entry['cls']} '{entry['style']}' hilt "
-                     f"(scale {entry['spec']['scale']}), exported by LS.py\n")
+                     f"(visual scale {gspec.get('scale', 1.0) if gspec else 1.0}; "
+                     "ladder audit governs feasibility), exported by LS.py\n")
             voff = 1
             for part in parts:
                 for mesh in part.meshes:
@@ -4094,12 +4649,12 @@ def export_hilt_class_objs(out_dir="export/classes"):
 
 
 def build_blade_mesh(length_m, diameter_m, temp_k, z_front=-0.005):
-    """The plasma channel itself -- a TWISTED shaft of light, not a straight
-    beam. The blade carries orbital angular momentum (OAM) from the spiral
-    photonic crystal, so the column is a helical/vortex structure: the
-    cross-section rotates around the propagation axis as z advances, matching
-    the PhC's twist rate. Built fresh whenever length/diameter/temp change.
-    Not part of build_hilt() because it only exists while ignited."""
+    """The plasma channel itself, with a STYLIZED macroscopic vortex surface.
+    Real OAM is an azimuthal optical phase winding at wavelength scale; it
+    does not inherently create this large visible corkscrew intensity shape.
+    The mesh uses the structural/display twist only as a visual mnemonic.
+    Built fresh whenever length/diameter/temp change. Not part of build_hilt()
+    because the emission only exists while ignited."""
     r = diameter_m / 2.0
     z0 = z_front
     z1 = z_front - length_m
@@ -4149,22 +4704,22 @@ def build_blade_mesh(length_m, diameter_m, temp_k, z_front=-0.005):
     vv, ff = _combine([(v, f), (cap_v, cap_f), (vv_vortex, ff_vortex)])
     color = blackbody_rgb(temp_k)
     oam = oam_binding_synch_report()
-    return Part("blade", "Twisted Plasma Channel (OAM vortex, ionized-air light column)",
+    return Part("blade", "Ionized-Air Emission Column (stylized OAM vortex surface)",
                 [Mesh(vv, ff, color, "twisted plasma blade")],
                 [f"{length_m*100:.0f} cm x {diameter_m*1000:.0f} mm, ~{temp_k:.0f} K glow",
-                 f"OAM topological charge l={l}, twist {oam['twist_rate_rev_m']:.0f} rev/m",
-                 f"{oam['oam_per_photon_hbar']:.0f} hbar/photon -- a twisted shaft, not a straight beam",
-                 "NOT a rigid solid -- an ionized gas/laser vortex column"],
+                 f"OAM design charge l={l}; visual structural twist {oam['twist_rate_rev_m']:.0f} rev/m",
+                 f"{oam['oam_per_photon_hbar']:.0f} hbar/photon is phase angular momentum, not a solid corkscrew",
+                 "NOT a rigid solid -- an ionized gas/laser emission column"],
                 order=22, explode=(0, 0, 0.0))
 
 
 def build_engine_parts(z0=0.0, include_fiber=True):
-    """The internal CHEMICAL photon engine -- replaces the Orbitron fusion
-    pod entirely; no nuclear component anywhere in this design, and no
-    external attachment: it lives inside the hilt's engine bay. A metal-
+    """The internal CHEMICAL photon engine in the hilt's engine bay. A metal-
     powder/oxidizer combustion chamber heats a refractory emitter to real
-    blackbody-radiating temperatures; that light continuously pumps a
-    folded high-finesse delay-line cavity with an inline photonic-crystal
+    blackbody-radiating temperatures. That broadband pump cannot usefully
+    feed the narrow high-finesse cavity directly, so the model inserts an
+    explicitly FRONTIER-tagged pumped-gain/conversion stage; only its coherent
+    output charges the folded delay-line cavity with an inline photonic-crystal
     slow-light segment (real group-index enhancement, separate from and
     multiplicative with the mirror finesse); a fast photonic-crystal shutter
     then cavity-dumps the accumulated energy in a directed burst. This is
@@ -4177,6 +4732,7 @@ def build_engine_parts(z0=0.0, include_fiber=True):
     parts = []
     bay_len = DIMS["engine_bay_len_mm"] * MM
     bay_r = DIMS["engine_bay_od_mm"] * MM / 2.0
+    wall = DIMS["grip_wall_mm"] * MM
 
     # ---- combustion / blackbody emitter (rear of the bay) ------------------
     comb_r = DIMS["combustor_d_mm"] * MM / 2.0
@@ -4222,20 +4778,51 @@ def build_engine_parts(z0=0.0, include_fiber=True):
                         f"{n_bands} thermal-expansion relief bands"],
                        order=29, explode=(0, 0, 0.04)))
 
-    # ---- reactant micro-cartridges around the combustor --------------------
+    # ---- pumped laser gain/conversion assembly ------------------------------
+    # The honesty-critical active stage between blackbody pump and cavity: a
+    # small gain rod plus pump-turning/conditioning optics. It is intentionally
+    # labelled FRONTIER rather than treated as a passive optical part.
+    gain_len = 0.008
+    gain_z1 = comb_z0 - 0.003
+    gain_z0 = gain_z1 - gain_len
+    vg, fg = _solid_cylinder(0.005, gain_z0, gain_z1, seg=28)
+    vg1, fg1 = _annulus(0.008, 0.005, gain_z0 - 0.001, gain_z1 + 0.001, seg=32)
+    parts.append(Part("laser_gain_stage", "Combustion-Pumped Laser Gain/Conversion Stage",
+                      [Mesh(vg, fg, C_LASER_PKG, "gain rod"),
+                       Mesh(vg1, fg1, C_CONFINE, "pump-conditioning optics")],
+                      ["FRONTIER tagged: converts a fraction of broadband combustion emission",
+                       f"to coherent {PHYS['wavelength_nm']:.0f} nm light at "
+                       f"{PHYS['chem_pump_to_coherent_eff']*100:.1f}% pump-to-coherent efficiency",
+                       "a passive blackbody cannot directly feed the narrow cavity linewidth"],
+                      order=30, explode=(0, 0, 0.025)))
+
+    # ---- reactant micro-cartridges in the pommel rack ----------------------
+    # They cannot physically sit beside the combustor inside the insulated
+    # engine bore (the old drawing embedded them in the insulation). The
+    # packaging-consistent layout puts them immediately behind the bay in the
+    # pommel, with short metered feed tubes forward into the combustor.
     n_cart = DIMS["cartridges"]
     cart_len = DIMS["cartridge_len_mm"] * MM; cart_r = DIMS["cartridge_d_mm"] * MM / 2.0
     cz = (comb_z0 + comb_z1) / 2.0
+    rack_z0 = z0 + bay_len + 0.002
     chunks = []
+    feeds = []
+    spacing = cart_r + 0.0005
     for i in range(n_cart):
-        ang = 2 * math.pi * i / n_cart
-        x, y = (bay_r - 0.004 - cart_r) * math.cos(ang), (bay_r - 0.004 - cart_r) * math.sin(ang)
-        v, f = _solid_cylinder(cart_r, cz - cart_len / 2, cz + cart_len / 2, seg=10)
-        chunks.append(_translate((v, f), (x, y, 0)))
+        x = (i - (n_cart - 1) / 2.0) * 2.0 * spacing
+        v, f = _solid_cylinder(cart_r, rack_z0, rack_z0 + cart_len, seg=10)
+        chunks.append(_translate((v, f), (x, 0.0, 0.0)))
+        fv, ff = _tube_between((x, 0.0, rack_z0), (x * 0.35, 0.0, comb_z1), 0.00045, seg=8)
+        feeds.append((fv, ff))
     v, f = _combine(chunks)
-    parts.append(Part("cartridges", "Reactant Micro-Cartridges", [Mesh(v, f, C_STANDOFF, "cartridges")],
+    v_feed, f_feed = _combine(feeds)
+    parts.append(Part("cartridges", "Reactant Micro-Cartridges (pommel rack)",
+                      [Mesh(v, f, C_STANDOFF, "cartridges"),
+                       Mesh(v_feed, f_feed, C_HEATPIPE, "metered feed tubes")],
                        [f"{n_cart}x {DIMS['cartridge_mass_g']:.0f} g metal-powder/oxidizer charge",
-                        "storable chemical reactant, not cryogenic fusion fuel"],
+                        "enlarged dense cartridges: liquid-O2-class volume closure (FRONTIER handling)",
+                        "pommel rack: fits inside the real bore instead of overlapping insulation",
+                        "short metered feed tubes forward into the combustor"],
                        order=31, explode=(0, 0.01, 0.0)))
 
     # ---- folded slow-light delay-line cavity (middle of the bay) -----------
@@ -4264,6 +4851,37 @@ def build_engine_parts(z0=0.0, include_fiber=True):
                         "physics, NOT amplification from passive bouncing alone",
                         f"{n_struts} radial support struts centering the coil in the bay"],
                        order=32, explode=(0, 0, 0.0)))
+
+    # ---- conformal alumina thermal buffer ----------------------------------
+    # Dense ceramic heat-storage brick, split into machined annular/edge
+    # sections around the coil and combustor. The packaging report uses the
+    # real displaced volume; this geometry shows the conformal brick sections
+    # rather than pretending empty bay volume is available as a solid cylinder.
+    bore_r = bay_r - wall - ((DIMS["bay_alumina_foam_t_mm"] + DIMS["bay_ceramic_fiber_t_mm"]
+                              + DIMS["bay_aerogel_t_mm"] + DIMS["bay_mli_t_mm"]
+                              + DIMS["bay_carbon_gel_t_mm"]) * MM)
+    buf_r = bore_r - 0.0005
+    buf_chunks = []
+    cav_z1 = cav_z0 + cav_height
+    bv, bf = _annulus(buf_r, coil_r + tube_r + 0.0005, cav_z0, cav_z1, seg=40)
+    buf_chunks.append((bv, bf))
+    gap_z1 = comb_z0 - 0.002
+    bv, bf = _annulus(buf_r, comb_r * 0.65, cav_z1 + 0.002, gap_z1, seg=40)
+    buf_chunks.append((bv, bf))
+    hfc_outer = comb_r + hfc_t
+    bv, bf = _annulus(buf_r, hfc_outer + 0.0005, comb_z0, comb_z1, seg=40)
+    buf_chunks.append((bv, bf))
+    bv, bf = _annulus(buf_r, comb_r * 0.45, comb_z1 + 0.001,
+                      min(z0 + bay_len - 0.002, comb_z1 + 0.005), seg=40)
+    buf_chunks.append((bv, bf))
+    v_buf, f_buf = _combine(buf_chunks)
+    parts.append(Part("thermal_buffer", "Conformal Alumina Thermal Buffer",
+                      [Mesh(v_buf, f_buf, C_ALUMINA, "thermal buffer brick")],
+                      [f"{PHYS['buffer_mass_kg']*1000:.0f} g {PHYS['buffer_material']}",
+                       "machined around the cavity/combustor; dense ceramic replaces",
+                       "the volume-impossible carbon foam buffer",
+                       "absorbs the burst heat the small radiator cannot reject"],
+                      order=34, explode=(0, -0.015, 0.0)))
 
     # ---- photonic-crystal shutter (front of the bay, faces the beam path) --
     sh_z = z0 + 0.007
@@ -4319,9 +4937,9 @@ def build_engine_parts(z0=0.0, include_fiber=True):
     parts.append(Part("heat_pipes", "Graphene/Diamond Heat Pipes + Manifold",
                        [Mesh(v, f, C_HEATPIPE, "heat pipes"),
                         Mesh(v_man, f_man, C_HEATPIPE, "manifold ring")],
-                       [f"{n_pipes}x, k>2000-5000 W/m-K, capture "
-                        f"{PHYS['heat_pipe_capture_frac']*100:.0f}% of combustor waste heat",
-                        "carry it OUT to the radiator, away from the grip -- see feasibility",
+                       [f"{n_pipes}x 3 mm pipes; capture goal {PHYS['heat_pipe_capture_frac']*100:.0f}% "
+                        "but transport capacity is only kW-class",
+                        "FRONTIER: cannot move tens of kW to the radiator -- see feasibility",
                         "outer manifold ring distributes heat to all radiator fins"],
                        order=35, explode=(0.02, 0.0, 0.0)))
 
@@ -4394,7 +5012,7 @@ def build_binding_showcase():
     v, f = _half_annulus(r_sheath, r_slow, z0, z1)
     parts.append(Part("bind_sheath", "Ionized-Air Plasma Sheath (~7500 K)", [Mesh(v, f, C_SHEATH, "plasma sheath")],
                        ["the ONLY part that actually exists in the built blade:",
-                        "a hot glowing ionized-air column, k_B T ~ 200x any binding energy"],
+                        "a hot glowing ionized-air column, k_B T ~ 215x any binding energy"],
                        order=0, explode=(0, 0.05, 0)))
 
     # ---- EIT / photonic-crystal slow-light region --------------------------
@@ -4454,7 +5072,7 @@ def build_binding_showcase():
     v, f = _combine(node_chunks)
     parts.append(Part("bind_lattice", "Supersolid Density Modulation (schematic)",
                        [Mesh(v, f, C_LATTICE, "supersolid lattice")],
-                       [f"the crystalline order that ALONE gives static shear (the parry);",
+                       ["the crystalline order that ALONE gives static shear (the parry);",
                         f"real period ~{b['supersolid_period_um']:.1f} um (um-scale, cryogenic, 1-2D only)"],
                        order=3, explode=(0, 0.04, 0)))
 
@@ -4916,14 +5534,14 @@ def build_blaster(fired=False):
                 arm2_verts.append([r1 * math.cos(ang1), r1 * math.sin(ang1), z1])
                 base = len(arm2_verts) - 4
                 arm2_faces.append([base, base + 1, base + 2, base + 3])
-        parts.append(Part("bl_bolt", "Twisted Photon Bolt (OAM vortex, l=3 triple-helix)",
+        parts.append(Part("bl_bolt", "Photon Pulse (stylized l=3 OAM helix)",
                            [Mesh(vv, ff, C_BL_BOLT, "photon bolt"),
                             Mesh(arm_verts, arm_faces, C_BL_MUZZLE, "OAM primary arms"),
                             Mesh(arm2_verts, arm2_faces, C_BL_BOLT, "OAM secondary arms")],
-                           [f"l={_oam['topological_charge']} OAM twisted bolt "
+                           [f"l={_oam['topological_charge']} OAM phase design; helix is visual mnemonic "
                             f"({_oam['twist_rate_rev_m']:.0f} rev/m)",
-                            "triple-helix vortex, not a straight beam -- deposits torque on target",
-                            "densified coherent packet; travels at c (arrives instantly)",
+                            "free-space pulse diffracts normally; OAM does not confine it",
+                            "travels at c (arrives effectively instantly)",
                             "-- a LIGHT pulse, not a slow solid slug (honest: --blaster)"],
                            order=6, explode=(0, 0, -0.12)))
 
@@ -5081,9 +5699,9 @@ def build_buffer_showcase():
     parts.append(Part("buf_slab", "Suspended PhC Slab (Si / Si3N4 membrane)",
                        [Mesh(v, f, C_BUF_SLAB, "slab")],
                        [f"thickness {DIMS['buf_slab_t_nm']:.0f} nm (real photonic-wire value),",
-                        f"triangular air-hole lattice with one row omitted = W1 line defect",
+                        "triangular air-hole lattice with one row omitted = W1 line defect",
                         f"the {n_rows} inner hole rows each side are drawn; a real W1 uses ~5-7",
-                        f"  rows for confinement (the outer ones carry almost no field)",
+                        "  rows for confinement (the outer ones carry almost no field)",
                         f"SHOWCASE ZOOM {Z:.0f}x  (1 mm here = {1e6/Z*1e3:.0f} nm real)"],
                        order=0, explode=(0.25, 0, 0)))
 
@@ -5169,7 +5787,7 @@ def build_buffer_showcase():
     v, f = _combine(chunks)
     parts.append(Part("buf_mirror", "[5] Band-Edge Mirror  (the forward WALL)",
                        [Mesh(v, f, C_BUF_MIRROR, "band-edge mirror")],
-                       [f"lattice continues at a > a_stop, and the line defect is FILLED:",
+                       ["lattice continues at a > a_stop, and the line defect is FILLED:",
                         "at w0 this region is pure photonic band gap -- a perfect mirror",
                         f"barrier height dE = hbar*w0*(gap/midgap)/2 = {rep['barrier_ev']:.3f} eV",
                         f"= {rep['barrier_over_mu']:.0f}x the interaction energy the column builds up",
@@ -5228,10 +5846,10 @@ def build_buffer_showcase():
                        [Mesh(v, f, C_BUF_PACKET, "held column")],
                        [f"held density n = {rep['n_held_m3']:.2e} m^-3 "
                         f"(ceiling set by the {rep['held_by']})",
-                        f"-> photon-gas pressure {rep['gas_pressure_pa']/1000:.1f} kPa = "
-                        f"{rep['solid_pct_buffer']:.0f}% 'solid'",
+                        f"-> isotropic pressure reference {rep['gas_pressure_pa']/1000:.1f} kPa "
+                        "(energy-density scale, not shear strength)",
                         f"{rep['n_stored_photons']:.2e} photons = {rep['e_stored_j']*1e12:.3f} pJ stored",
-                        f"PISTON: it advances ONLY as fast as fresh light arrives,",
+                        "PISTON: it advances ONLY as fast as fresh light arrives,",
                         f"  v_front = Phi/(n*A); {rep['power_demo_w']*1e9:.2f} nW gives "
                         f"{rep['v_demo_m_s']:.0f} m/s",
                         f"  above {rep['piston_max_pump_w']*1000:.0f} mW per channel the store saturates"],
@@ -5245,9 +5863,25 @@ def build_buffer_showcase():
 #               cut, exploded view, hover-inspect, part labels)
 # =============================================================================
 
+_TEXT_CACHE = {}
+
+def _text(font, text, color):
+    """Cached font.render -- UI text is redrawn every frame but almost never
+    changes, so rasterising it once per (font, string, colour) removes dozens
+    of font-raster calls from the per-frame path."""
+    key = (id(font), text, color)
+    img = _TEXT_CACHE.get(key)
+    if img is None:
+        if len(_TEXT_CACHE) > 4000:
+            _TEXT_CACHE.clear()
+        img = font.render(text, True, color)
+        _TEXT_CACHE[key] = img
+    return img
+
+
 def _label(surf, font, text, pos, accent=False):
     color = C_ACCENT if accent else C_TEXT
-    img = font.render(text, True, color)
+    img = _text(font, text, color)
     x, y = pos
     bg = pygame.Surface((img.get_width() + 8, img.get_height() + 4), pygame.SRCALPHA)
     pygame.draw.rect(bg, (10, 12, 16, 178), bg.get_rect(), border_radius=3)
@@ -5288,7 +5922,7 @@ def _bar(surf, font, x, y, w, frac, color, label, val):
     if fw > 0:
         pygame.draw.rect(surf, color, (x, y, fw, h), border_radius=3)
     pygame.draw.rect(surf, (10, 12, 16), (x, y, w, h), 1, border_radius=3)
-    img = font.render(f"{label}: {val}", True, C_TEXT)
+    img = _text(font, f"{label}: {val}", C_TEXT)
     surf.blit(img, (x + 4, y - 1))
 
 
@@ -5346,163 +5980,237 @@ class Renderer:
         i = self.selected if self.selected is not None else self.hovered
         return self.parts[i] if i is not None and 0 <= i < len(self.parts) else None
 
+    _SECTIONABLE = {"head_shell", "grip_shell", "pommel_shell", "graphene",
+                    "aerogel", "mli_band", "outer_aerogel", "grip_pad",
+                    "engine_bay_shell", "combustor", "hfc_crucible", "buf_slab"}
+
+    def _bake_group(self, parts):
+        """Concatenate a group of parts into one global vertex array + one
+        face array per arity, with per-face base colour / watertight-cull /
+        part-index / sectionable metadata. Runs once per renderer (static
+        geometry -- no mesh in this model spins or deforms) and once per call
+        for the small dynamic extras (the ignited blade)."""
+        Vs, vpart = [], []
+        g = {3: dict(F=[], FC=[], CU=[], P=[]), 4: dict(F=[], FC=[], CU=[], P=[])}
+        other = []   # unusual-arity faces: (part_idx, vertex_offset, face list)
+        voff = 0
+        for pi, part in enumerate(parts):
+            for m in part.meshes:
+                if not m._prep:
+                    m._prepare()
+                V = m.world_verts()
+                Vs.append(V)
+                vpart.append(np.full(V.shape[0], pi, dtype=np.int64))
+                for k in (3, 4):
+                    F = m._prep_f[k - 3]
+                    if F is None or F.shape[0] == 0:
+                        continue
+                    g[k]["F"].append(F + voff)
+                    g[k]["FC"].append(np.tile(np.asarray(m.color, dtype=float),
+                                              (F.shape[0], 1)))
+                    g[k]["CU"].append(np.full(F.shape[0], m._cullable, dtype=bool))
+                    g[k]["P"].append(np.full(F.shape[0], pi, dtype=np.int64))
+                if m._prep_other:
+                    other.append((pi, voff, m._prep_other))
+                voff += V.shape[0]
+        V = np.vstack(Vs) if Vs else np.zeros((0, 3))
+        vpart = np.concatenate(vpart) if vpart else np.zeros(0, dtype=np.int64)
+        for k in (3, 4):
+            for kk in g[k]:
+                g[k][kk] = np.concatenate(g[k][kk]) if g[k][kk] else (
+                    np.zeros((0, k), dtype=np.int64) if kk == "F"
+                    else np.zeros(0))
+        return V, vpart, g, other
+
+    def _bake(self):
+        if getattr(self, "_baked_parts", None) is self.parts:
+            return
+        self._V, self._vpart, self._F, self._other = self._bake_group(self.parts)
+        self._expl = np.array([p.explode for p in self.parts], dtype=float)
+        self._sect_part = np.array([p.key in self._SECTIONABLE
+                                    for p in self.parts], dtype=bool)
+        # per-part centroid + radius in world units, for hover discs/labels
+        self._cen = np.zeros((len(self.parts), 3))
+        self._rad = np.zeros(len(self.parts))
+        counts = np.bincount(self._vpart, minlength=len(self.parts))
+        np.add.at(self._cen, self._vpart, self._V)
+        nz = counts > 0
+        self._cen[nz] /= counts[nz, None]
+        d = self._V - self._cen[self._vpart]
+        self._rad = np.zeros(len(self.parts))
+        rr = np.linalg.norm(d, axis=1)
+        np.maximum.at(self._rad, self._vpart, rr)
+        self._baked_parts = self.parts
+
     def render(self, surf, rect, show_labels, label_font, mouse_pos=None, interactive=True,
                extra_parts=None, fast=False):
+        self._bake()
         clip = surf.get_clip(); surf.set_clip(rect)
         cx = rect.x + rect.w / 2.0 + self.pan[0]
         cy = rect.y + rect.h / 2.0 + self.pan[1]
         focal = min(rect.w, rect.h) * 1.05
         Rcam = rot_x(self.el) @ rot_y(self.az)
-        lx, ly, lz = float(self.light[0]), float(self.light[1]), float(self.light[2])
+        light_v = self.light
 
-        polys = []
-        labels = []
-        screeninfo = []
         all_parts = list(self.parts) + list(extra_parts or [])
+        n_self = len(self.parts)
+        expl = np.concatenate((self._expl,
+                               np.array([p.explode for p in extra_parts or []],
+                                        dtype=float).reshape(-1, 3))) \
+            if extra_parts else self._expl
+        sect_part = np.concatenate((self._sect_part,
+                                    np.array([p.key in self._SECTIONABLE
+                                              for p in (extra_parts or [])]))) \
+            if extra_parts else self._sect_part
+
+        V, vpart, Fg, other = self._V, self._vpart, self._F, self._other
+        if extra_parts:
+            Ve, vpe, Fe, oe = self._bake_group(list(extra_parts))
+            V = np.concatenate((V, Ve))
+            vpart = np.concatenate((vpart, vpe + n_self))
+            Fg = {k: dict(F=np.concatenate((Fg[k]["F"], Fe[k]["F"] + self._V.shape[0])),
+                          FC=np.concatenate((Fg[k]["FC"], Fe[k]["FC"])),
+                          CU=np.concatenate((Fg[k]["CU"], Fe[k]["CU"])),
+                          P=np.concatenate((Fg[k]["P"], Fe[k]["P"] + n_self)))
+                  for k in (3, 4)}
+            other = self._other + oe
+
+        # fused camera transform for the whole scene in two vector ops:
+        # cam = (V + explode*p - center) @ R^T + [0,0,dist]
+        off_per_part = expl * self.explode_amt
+        Tall = (off_per_part - self.center) @ Rcam.T
+        Tall[:, 2] += self.dist
+        cam = V @ Rcam.T + Tall[vpart]
+        zc = cam[:, 2]
+        front = zc > 1e-6
+        safez = np.where(front, zc, 1.0)
+        sxa = np.where(front, cx + focal * cam[:, 0] / safez, 0.0)
+        sya = np.where(front, cy - focal * cam[:, 1] / safez, 0.0)
 
         near = self.dist * 0.6
         far = self.dist * 2.8
         fog_span = max(1e-6, far - near)
-        light_v = np.asarray([lx, ly, lz])
         vx0, vy0 = rect.x, rect.y
         vx1, vy1 = rect.x + rect.w, rect.y + rect.h
-        for pi, part in enumerate(all_parts):
-            off = part.explode * self.explode_amt
-            highlight = (pi == (self.selected if self.selected is not None else self.hovered))
-            allcam = []
-            for m in part.meshes:
-                if not m._prep:
-                    m._prepare()
-                wv = m.world_verts() + off - self.center
-                cam = wv @ Rcam.T
-                cam[:, 2] += self.dist
-                allcam.append(cam)
-                col = m.color
-                if highlight:
-                    col = _mix(col, (255, 255, 255), 0.30)
-                cr, cg, cb = col
-                # vectorised projection + flat shading (was a per-vertex/
-                # per-face Python loop -- the app's main frame cost)
-                zc_ = cam[:, 2]
-                front = zc_ > 1e-6
-                safez = np.where(front, zc_, 1.0)
-                sxa = np.where(front, cx + focal * cam[:, 0] / safez, 0.0)
-                sya = np.where(front, cy - focal * cam[:, 1] / safez, 0.0)
-                if front.all():
-                    # whole-mesh reject: its projected bbox misses the clip
-                    # rect entirely (only valid when no vertex is behind the
-                    # near plane -- those straddlers keep the face-level test)
-                    if (sxa.max() < vx0 or sxa.min() > vx1
-                            or sya.max() < vy0 or sya.min() > vy1):
-                        continue
-                    if fast and (sxa.max() - sxa.min() < 4.0
-                                 and sya.max() - sya.min() < 4.0):
-                        continue    # sub-pixel mesh in a drag preview
-                outline = (255, 210, 120) if highlight else (28, 34, 46)
-                for F in m._prep_f:
-                    if F is None or F.shape[0] == 0:
-                        continue
-                    pv = cam[F]                               # (nf, k, 3)
-                    nrm = np.cross(pv[:, 1] - pv[:, 0], pv[:, 2] - pv[:, 0])
-                    keep = (pv[:, :, 2] > 1e-6).all(axis=1)
-                    if m._cullable:
-                        # watertight mesh: backfaces can never be the first
-                        # surface along a view ray -> always overdrawn later.
-                        keep &= nrm[:, 2] <= 1e-9
-                    xs, ys = sxa[F], sya[F]
-                    # offscreen cull: the face's screen bbox misses the clip
-                    keep &= (xs.max(axis=1) >= vx0) & (xs.min(axis=1) <= vx1) & \
-                            (ys.max(axis=1) >= vy0) & (ys.min(axis=1) <= vy1)
-                    if fast:
-                        # interaction preview: drop sub-pixel faces outright
-                        # and skip the 1px seam on small faces -- both are
-                        # visually sub-pixel during a camera drag, and the
-                        # full-quality frame returns the instant motion stops.
-                        bw = xs.max(axis=1) - xs.min(axis=1)
-                        bh = ys.max(axis=1) - ys.min(axis=1)
-                        keep &= (bw >= 4.0) | (bh >= 4.0)
-                    if self.section:
-                        # rare path: the per-face cut test stays in Python,
-                        # run last so it sees the fewest faces
-                        idx = np.nonzero(keep)[0]
-                        drop = np.array([self._section_cut(part.key, wv, F[i])
-                                         for i in idx], dtype=bool)
-                        keep[idx[drop]] = False
-                    F, pv, nrm = F[keep], pv[keep], nrm[keep]
-                    if pv.shape[0] == 0:
-                        continue
-                    nl = np.linalg.norm(nrm, axis=1)
-                    nl[nl == 0.0] = 1.0
-                    nrm /= nl[:, None]
-                    nrm[nrm[:, 2] > 0] *= -1.0
-                    shade = 0.45 + 0.55 * np.clip(nrm @ light_v, 0.0, None)
-                    avg_d = pv[:, :, 2].mean(axis=1)
-                    # depth fog: distant faces darken slightly toward the
-                    # backdrop colour, giving the eye a depth cue beyond
-                    # painter's-algorithm occlusion alone. Subtle (max ~18%).
-                    fog = np.clip((avg_d - near) / fog_span, 0.0, 1.0) * 0.18
-                    fcs = np.empty((pv.shape[0], 3), dtype=np.int64)
-                    for ci, base in enumerate((cr, cg, cb)):
-                        fcs[:, ci] = (base * shade * (1.0 - fog)
-                                      + BG_BOT[ci] * fog).astype(np.int64)
-                    spts = np.stack((sxa[F], sya[F]), axis=-1).tolist()
-                    if fast:
-                        # outlines only on faces big enough for the seam to read
-                        xs2, ys2 = sxa[F], sya[F]
-                        big = ((xs2.max(axis=1) - xs2.min(axis=1) >= 8.0)
-                               | (ys2.max(axis=1) - ys2.min(axis=1) >= 8.0))
-                        bi = np.nonzero(big)[0].tolist()
-                        si = np.nonzero(~big)[0].tolist()
-                        polys.extend((avg_d[i], spts[i], fcs[i].tolist(), outline)
-                                     for i in bi)
-                        polys.extend((avg_d[i], spts[i], fcs[i].tolist(), None)
-                                     for i in si)
-                    else:
-                        polys.extend(zip(avg_d.tolist(), spts, fcs.tolist(),
-                                         [outline] * pv.shape[0]))
-                # scalar fallback for unusual-arity faces (none in practice)
-                for face in m._prep_other:
-                    if self.section and self._section_cut(part.key, wv, face):
-                        continue
-                    pv = cam[np.asarray(face, dtype=np.int64)]
-                    if not (pv[:, 2] > 1e-6).all():
-                        continue
-                    nrm = np.cross(pv[1] - pv[0], pv[2] - pv[0])
-                    nl = np.linalg.norm(nrm) or 1.0
-                    nrm = nrm / nl
-                    if nrm[2] > 0:
-                        nrm = -nrm
-                    shade = 0.45 + 0.55 * max(0.0, float(nrm @ light_v))
-                    avg_d = float(pv[:, 2].mean())
-                    fogv = max(0.0, min(1.0, (avg_d - near) / fog_span)) * 0.18
-                    fc = tuple(int(b * shade * (1.0 - fogv) + BG_BOT[i] * fogv)
-                               for i, b in enumerate((cr, cg, cb)))
-                    polys.append((avg_d,
-                                  [(sxa[i], sya[i]) for i in face], fc, outline))
-            if not allcam:
+        hi = self.selected if self.selected is not None else self.hovered
+        polys = []
+        labels = []
+        screeninfo = []
+
+        for k in (3, 4):
+            if fast:
+                # preview: stride-2 face decimation BEFORE the heavy math so
+                # every subsequent op runs on half the faces; a post-cull cap
+                # then bounds the pygame call count outright
+                d = 3
+                F, FCk, CUk, Pk = (Fg[k]["F"][::d], Fg[k]["FC"][::d],
+                                   Fg[k]["CU"][::d], Fg[k]["P"][::d])
+            else:
+                F, FCk, CUk, Pk = Fg[k]["F"], Fg[k]["FC"], Fg[k]["CU"], Fg[k]["P"]
+            if F.shape[0] == 0:
                 continue
-            cam_all = np.vstack(allcam)
-            cen = cam_all.mean(axis=0)
-            if cen[2] > 1e-6:
-                safez = np.where(cam_all[:, 2] <= 1e-6, 1e9, cam_all[:, 2])
-                scx = cx + focal * cam_all[:, 0] / safez
-                scy = cy - focal * cam_all[:, 1] / safez
-                pcx = cx + focal * cen[0] / cen[2]; pcy = cy - focal * cen[1] / cen[2]
-                rad = float(np.max(np.hypot(scx - pcx, scy - pcy))) * 0.55 + 6
-                screeninfo.append((pi, pcx, pcy, rad, cen[2]))
+            pv = cam[F]                                # (nf, k, 3)
+            nrm = np.cross(pv[:, 1] - pv[:, 0], pv[:, 2] - pv[:, 0])
+            keep = (pv[:, :, 2] > 1e-6).all(axis=1)
+            # watertight backface cull: only faces flagged cullable can drop
+            keep &= (nrm[:, 2] <= 1e-9) | (~CUk)
+            xs, ys = sxa[F], sya[F]
+            keep &= (xs.max(axis=1) >= vx0) & (xs.min(axis=1) <= vx1) & \
+                    (ys.max(axis=1) >= vy0) & (ys.min(axis=1) <= vy1)
+            if fast:
+                bw = xs.max(axis=1) - xs.min(axis=1)
+                bh = ys.max(axis=1) - ys.min(axis=1)
+                keep &= (bw >= 4.0) | (bh >= 4.0)
+            if self.section:
+                # vectorized section cut: sectionable parts drop faces whose
+                # world-x centroid clears the cut plane (same test as before)
+                sect_f = sect_part[Pk]
+                wx = V[F].mean(axis=1)[:, 0] + off_per_part[Pk, 0] - self.center[0]
+                keep &= ~(sect_f & (wx > 0.0005))
+            F, pv, nrm = F[keep], pv[keep], nrm[keep]
+            fp = Pk[keep]
+            fcb = FCk[keep]
+            if fast and pv.shape[0] > 1200:
+                stride = int(math.ceil(pv.shape[0] / 1200.0))
+                F, pv, nrm, fp, fcb = (F[::stride], pv[::stride],
+                                       nrm[::stride], fp[::stride], fcb[::stride])
+            if pv.shape[0] == 0:
+                continue
+            nl = np.linalg.norm(nrm, axis=1)
+            nl[nl == 0.0] = 1.0
+            nrm /= nl[:, None]
+            nrm[nrm[:, 2] > 0] *= -1.0
+            shade = 0.45 + 0.55 * np.clip(nrm @ light_v, 0.0, None)
+            avg_d = pv[:, :, 2].mean(axis=1)
+            fog = np.clip((avg_d - near) / fog_span, 0.0, 1.0) * 0.18
+            fc_base = fcb
+            if hi is not None:
+                fc_base = np.where((fp == hi)[:, None],
+                                   fc_base * 0.70 + 255.0 * 0.30, fc_base)
+            fcs = (fc_base * (shade * (1.0 - fog))[:, None]
+                   + BG_BOT * fog[:, None]).astype(np.int64)
+            spts = np.stack((sxa[F], sya[F]), axis=-1).tolist()
+            if fast:
+                polys.extend((avg_d[i], spts[i], fcs[i].tolist(), None)
+                             for i in range(pv.shape[0]))
+            else:
+                # highlighted parts get a 2px amber outline (drawn 2px later)
+                outl = np.where(fp == hi, 1, 0) if hi is not None else None
+                polys.extend(zip(avg_d.tolist(), spts, fcs.tolist(),
+                                 outl.tolist() if outl is not None
+                                 else [0] * pv.shape[0]))
+
+        # scalar fallback for unusual-arity faces (none in practice)
+        for pi, voff, flist in other:
+            highlight = (pi == hi)
+            col = all_parts[pi].meshes[0].color if highlight else None
+            for face in flist:
+                face = np.asarray(face, dtype=np.int64) + voff
+                if self.section and sect_part[pi] and \
+                        (V[face].mean(axis=0)[0] + off_per_part[pi, 0]
+                         - self.center[0]) > 0.0005:
+                    continue
+                pv = cam[face]
+                if not (pv[:, 2] > 1e-6).all():
+                    continue
+                nrm = np.cross(pv[1] - pv[0], pv[2] - pv[0])
+                nl = np.linalg.norm(nrm) or 1.0
+                nrm = nrm / nl
+                if nrm[2] > 0:
+                    nrm = -nrm
+                shade = 0.45 + 0.55 * max(0.0, float(nrm @ light_v))
+                avg_d = float(pv[:, 2].mean())
+                fogv = max(0.0, min(1.0, (avg_d - near) / fog_span)) * 0.18
+                base = _mix(all_parts[pi].meshes[0].color, (255, 255, 255), 0.30) \
+                    if highlight else all_parts[pi].meshes[0].color
+                fc = tuple(int(b * shade * (1.0 - fogv) + BG_BOT[i] * fogv)
+                           for i, b in enumerate(base))
+                polys.append((avg_d, [(sxa[i], sya[i]) for i in face], fc,
+                              1 if highlight else 0))
+
+        if interactive or show_labels:
+            # vectorized hover discs + label anchors from baked centroids
+            cen_cam = self._cen @ Rcam.T + Tall[:n_self]
+            pcen = cen_cam[:, 2]
+            infront = pcen > 1e-6
+            for pi in np.nonzero(infront)[0]:
+                pcx = cx + focal * cen_cam[pi, 0] / pcen[pi]
+                pcy = cy - focal * cen_cam[pi, 1] / pcen[pi]
+                rad = focal * self._rad[pi] / pcen[pi] * 0.55 + 6
+                screeninfo.append((int(pi), pcx, pcy, rad, pcen[pi]))
                 if show_labels and label_font:
-                    labels.append((cen[2], (pcx, pcy), part.name))
+                    labels.append((pcen[pi], (pcx, pcy), self.parts[pi].name))
 
         polys.sort(key=lambda t: t[0], reverse=True)
-        for _, pts, fc, outline in polys:
+        for _, pts, fc, outl in polys:
             if len(pts) >= 3:
                 try:
                     pygame.draw.polygon(surf, fc, pts)
                     # highlighted parts get a 2px amber outline (wider = glows)
-                    if outline == (255, 210, 120):
-                        pygame.draw.polygon(surf, outline, pts, 2)
-                    elif outline is not None:
-                        pygame.draw.polygon(surf, outline, pts, 1)
+                    if outl is not None:
+                        pygame.draw.polygon(
+                            surf, (255, 210, 120) if outl else (28, 34, 46),
+                            pts, 2 if outl else 1)
                 except Exception:
                     pass
 
@@ -5517,27 +6225,27 @@ class Renderer:
                 used.append(ly2)
                 _label(surf, label_font, text, (lxp, ly2))
 
+        # expose the part screen discs so hover can be re-tested per mousemove
+        # WITHOUT re-rendering the scene (see App._draw: hovered is part of the
+        # render cache key, so a boundary crossing redraws, a plain move doesn't)
+        if screeninfo:
+            self._last_screeninfo = screeninfo
         if interactive and mouse_pos is not None:
-            mxp, myp = mouse_pos
-            best, bestd = None, 1e18
-            for pi, pcx, pcy, rad, depth in screeninfo:
-                if math.hypot(mxp - pcx, myp - pcy) <= rad and depth < bestd:
-                    bestd, best = depth, pi
-            self.hovered = best if best is not None and best < len(self.parts) else None
+            self.update_hover(mouse_pos)
 
         surf.set_clip(clip)
 
-    def _section_cut(self, key, wv, face):
-        sectionable = key in ("head_shell", "grip_shell", "pommel_shell", "graphene",
-                               "aerogel", "mli_band", "outer_aerogel", "grip_pad",
-                               "engine_bay_shell", "combustor", "hfc_crucible",
-                               # the PhC buffer's host membrane: cutting it away
-                               # exposes the EIT storage core and the held column
-                               "buf_slab")
-        if not sectionable:
-            return False
-        c = wv[list(face)].mean(axis=0)
-        return c[0] > 0.0005
+    def update_hover(self, mouse_pos):
+        """Re-run the part-hit test against the screen discs captured by the
+        last render() call -- O(#parts), microseconds, no redraw needed."""
+        if mouse_pos is None:
+            return
+        mxp, myp = mouse_pos
+        best, bestd = None, 1e18
+        for pi, pcx, pcy, rad, depth in getattr(self, "_last_screeninfo", ()):
+            if math.hypot(mxp - pcx, myp - pcy) <= rad and depth < bestd:
+                bestd, best = depth, pi
+        self.hovered = best if best is not None and best < len(self.parts) else None
 
     def project(self, p_local, rect):
         """Project a single local-space point with the SAME camera transform
@@ -5573,7 +6281,7 @@ INFO_TEXT = [
     "A to-scale digital twin of the BUILDABLE 'lightsaber' concept identified",
     "in Projectgoal.md: a diode-laser-driven ionized-air plasma channel,",
     "enhanced by a real room-temperature exciton-polariton photonic-crystal",
-    "microcavity, powered by a supercapacitor/battery bank PLUS an INTERNAL",
+    "microcavity, powered by a Li-ion energy bank PLUS an INTERNAL",
     "chemical photon engine living inside the hilt's own engine bay -- no",
     "nuclear component: combustion heats a blackbody emitter that continuously",
     "pumps a folded slow-light delay-line cavity, which a fast photonic-",
@@ -5589,9 +6297,10 @@ INFO_TEXT = [
     "enhancement); (2) the shutter stays closed while this charges, then",
     "opens for a cavity-dump burst -- the same mechanism as a Q-switched",
     "laser. The dump is far too brief and fuel-limited to replace the blade's",
-    "continuous radiative loss, but its peak intensity CAN reionize the full",
-    "plasma column (not just a focused spot) -- a real, useful, bounded",
-    "contribution, not a free-energy trick. Press M for the numbers.",
+    "continuous radiative loss. With the literature breakdown band converted",
+    "correctly to SI units it also cannot reionize the full plasma column; at",
+    "best it seeds a millimetre-scale focal filament. Bounded, not magical.",
+    "Press M for the numbers.",
     "",
     "HOW LIGHT IS ACTUALLY BUFFERED, STOPPED AND HELD (view 3 -- the exact shape)",
     "The brief asks for a photonic crystal whose SHAPE buffers light, holds it at",
@@ -5604,12 +6313,13 @@ INFO_TEXT = [
     "STOP LINE the mode ends and [5] the lattice beyond it is a 0.155 eV band-gap",
     "WALL -- 52x the interaction energy the column can build, which is precisely",
     "why it cannot run off; [6] an EIT dark state finishes the job, rotating the",
-    "polariton to a PURE atomic spin wave whose group velocity is exactly zero",
+    "polariton toward an atomic spin wave whose ideal group velocity approaches zero",
     "(light really has been stopped and retrieved after 60 s, Pr:YSO 2013); and",
     "[8] because the column has v_g=0, photon-number conservation means it can",
-    "only advance as fast as fresh light arrives: v_front = Phi/(n*A). At 2.7 nW",
-    "the front creeps at walking pace; cut the supply and it stops dead.",
-    "The held column reaches 2.6e23 m^-3 = 21 kPa = 214% 'solid'. Two honest",
+    "in the continuum piston model, advance is set by fresh light: v_front = Phi/(n*A).",
+    "The demonstration flux is sub-nW after the collective-memory correction.",
+    "The optimistic held-density ceiling is 9.4e22 m^-3, a 7.8 kPa pressure reference",
+    "with zero static shear; calling that 'solid' would be wrong. Two honest",
     "results come out of the same math: the crystal ALONE cannot reach v_g=0",
     "(disorder backscatter ~n_g^2 caps it at n_g~167 -- the taper length is",
     "DERIVED from where that limit crosses the adiabatic one), and none of the",
@@ -5625,7 +6335,7 @@ INFO_TEXT = [
     "'hold'); but (4) a superfluid has ZERO static SHEAR modulus, so it cannot",
     "resist a sideways sword-block unless it forms crystalline (supersolid)",
     "order; and (5) it only binds at all while k_B*T < mu, i.e. cryogenically.",
-    "The built 7500 K plasma blade is ~200x too hot -- press M for every number.",
+    "The built 7500 K plasma blade is ~215x too hot -- press M for every number.",
     "",
     "THE CUT TEST (view 5 -- real ablation math, ,/. change material)",
     "The blade cuts the way any real high-power thermal source does: an energy",
@@ -5639,10 +6349,10 @@ INFO_TEXT = [
     "true wall (a superfluid has zero static shear), so we BYPASS it -- achieve",
     "the FUNCTIONS with a current-carrying magnetic PLASMA-ARC blade. One blade",
     "current does three real jobs: it self-confines the column (Z-pinch/Bennett,",
-    "a fixed-length blade with ~kPa magnetic 'stiffness', ~3000x the photon",
-    "fluid), it CLASHES with a second blade by the Ampere force (~50 N at ~2.7",
+    "a fixed-length blade with ~kPa magnetic 'stiffness', ~4000x the photon",
+    "fluid), it CLASHES with a second blade by the Ampere force (~67 N at ~3.2",
     "kA, a real felt parry), and it cuts by ablation. The price is real and",
-    "honestly reported: ~2.6 MW, kA currents, backpack/tether power, lethal --",
+    "honestly reported: ~3.0 MW, kA currents, backpack/tether power, lethal --",
     "engineering COSTS, not physical impossibilities. A lightsaber that glows,",
     "holds a fixed length, cuts, and clashes with another blade IS buildable.",
     "",
@@ -5654,16 +6364,16 @@ INFO_TEXT = [
     "magnetism does the clash instead. This tool reports that gap quantitatively",
     "(press M) rather than assuming it away.",
     "",
-    "HONEST DESIGN CHOICES BAKED INTO THE GEOMEOMETRY",
-    "- Hilt sized for a real hand (~32-40 mm dia), NOT the 200 mm bench-",
+    "HONEST DESIGN CHOICES BAKED INTO THE GEOMETRY",
+    "- Hilt sized to a real hand (~60 mm grip OD once insulated), NOT the 200 mm bench-",
     "  package figure from the aspirational laser section. Fitting a genuine",
     "  internal engine (not just a token part) required a dedicated, slightly",
-    "  bulged engine bay and a longer hilt (~405 mm total) than the minimal",
+    "  bulged engine bay and a longer hilt (~390 mm total) than the minimal",
     "  20-30 cm prop spec -- an honest SWaP consequence, reported not hidden.",
     "- The flat 20x20 mm heatsink spec is repackaged as an equivalent-area",
-    "  radial fin collar so it actually fits the 34 mm head housing.",
+    "  radial fin collar so it actually fits the 64 mm head housing.",
     "- The photonic-crystal microcavity is genuinely ~80 um: shown true-scale",
-    "  in the hilt (a few pixels) AND at a documented 2000x zoom (view 3).",
+    "  in the hilt (a few pixels) AND at a documented 2000x zoom (view 6).",
     "",
     "Press M for the live physics/feasibility readout behind these claims.",
 ]
@@ -5722,7 +6432,7 @@ class _Button:
         pygame.draw.rect(surf, bg, self.rect, border_radius=3)
         pygame.draw.rect(surf, edge, self.rect, 1, border_radius=3)
         fg = (10, 12, 16) if active else (C_TEXT if not self.hover else (235, 240, 248))
-        img = font.render(self.label, True, fg)
+        img = _text(font, self.label, fg)
         surf.blit(img, (self.rect.centerx - img.get_width() // 2,
                         self.rect.centery - img.get_height() // 2))
 
@@ -5782,7 +6492,7 @@ class _Slider:
         # inner highlight on the knob (top-left, simulates a light source)
         pygame.draw.circle(surf, (255, 255, 255), (kx - 1, ky - 1), max(1, kr - 3), 1)
         pygame.draw.circle(surf, C_ACCENT_DIM, (kx, ky), kr, 1)
-        img = font.render(f"{self.label}: {self.fmt.format(val)}", True, C_TEXT)
+        img = _text(font, f"{self.label}: {self.fmt.format(val)}", C_TEXT)
         surf.blit(img, (self.rect.x + 3, self.rect.y - 14))
 
 
@@ -5806,7 +6516,7 @@ class App:
         if hilt_spec is not None:
             self.hilt_scale = float(hilt_spec.get("scale", 1.0))
             for i, e in enumerate(HILT_CLASSES):
-                if e["spec"] == hilt_spec:
+                if class_geometry_spec(e) == hilt_spec:
                     self.hilt_cls = i + 1
                     break
         self.engine_parts, self.engine_len = build_engine_showcase()
@@ -5918,6 +6628,20 @@ class App:
     def _rend(self):
         return self.renderers[self.scene]
 
+    def _render_preview(self, rnd, cache, rect, extra):
+        """Half-resolution interaction preview: during camera drags / explode
+        transitions the 3D pass renders at 0.5x and is upscaled on the blit.
+        Polygon draw calls (~85k/frame on the hilt at full res) and fill cost
+        both drop ~4x while motion blur hides the softness; the settled frame
+        always re-renders at full quality the moment interaction stops."""
+        lw, lh = max(1, rect.w // 2), max(1, rect.h // 2)
+        lo = pygame.Surface((lw, lh), pygame.SRCALPHA)
+        rnd.pan *= 0.5
+        rnd.render(lo, pygame.Rect(0, 0, lw, lh), False, self.font_sm,
+                   interactive=False, extra_parts=extra, fast=True)
+        rnd.pan /= 0.5
+        cache.blit(pygame.transform.smoothscale(lo, (rect.w, rect.h)), rect)
+
     def _feas(self):
         """Memoised full_feasibility_report for the current blade settings --
         the report is recomputed by several per-frame call sites (HUD, pulse
@@ -5967,9 +6691,10 @@ class App:
         if self.scene == "hilt":
             if self.hilt_cls:
                 e = HILT_CLASSES[self.hilt_cls - 1]
+                gspec = class_geometry_spec(e)
                 return (f"CLASS {e['cls']} '{e['style'].upper()}' HILT  (real scale: "
                         f"~{self.hilt_span_m*1000:.0f} mm long, {e['cap_lb']:.1f} lb cap, "
-                        f"scale {e['spec'].get('scale', 1.0)}x -- TAB cycles models)")
+                        f"visual scale {gspec.get('scale', 1.0) if gspec else 1.0}x -- TAB cycles models)")
             return (f"'{BLADE_NAME}' HILT  (real scale: ~{self.hilt_span_m*1000:.0f} mm "
                     f"long incl. heat cone, 60-68 mm dia)")
         return SCENE_TITLES[self.scene]
@@ -5980,7 +6705,7 @@ class App:
         keep the user's exploded/section state. 0 = flagship, 1..13 = classes."""
         n = len(HILT_CLASSES) + 1
         self.hilt_cls = idx % n
-        spec = None if self.hilt_cls == 0 else HILT_CLASSES[self.hilt_cls - 1]["spec"]
+        spec = None if self.hilt_cls == 0 else class_geometry_spec(HILT_CLASSES[self.hilt_cls - 1])
         self.hilt_scale = 1.0 if spec is None else float(spec.get("scale", 1.0))
         self.hilt_parts, self.hilt_len, self.blade_base_r = build_hilt(spec)
         self._hilt_z0, self._hilt_z1 = _parts_z_bounds(self.hilt_parts)
@@ -6445,12 +7170,18 @@ class App:
         busy = bool(self.dragging or self.panning or self.active_slider is not None
                     or abs(rnd.explode_amt - (1.0 if rnd.exploded else 0.0)) > 0.002)
         vp_mouse = self.mouse_pos
+        if not busy:
+            # O(#parts) hover update against the last render's screen discs --
+            # a boundary crossing flips rnd.hovered (which IS in the cache key)
+            # so it still triggers one redraw, but a plain mousemove no longer
+            # re-renders 42k faces just to test a hit circle
+            rnd.update_hover(vp_mouse)
         cache_key = (self.scene, rnd.az, rnd.el, rnd.dist, busy,
                      round(float(rnd.center[0]), 5), round(float(rnd.center[1]), 5),
                      round(float(rnd.center[2]), 5), rnd.scale,
                      float(rnd.pan[0]), float(rnd.pan[1]),
                      round(rnd.explode_amt, 4), rnd.section, rnd.hovered,
-                     rnd.selected, self.show_labels, eff_len > 0, vp_mouse,
+                     rnd.selected, self.show_labels, eff_len > 0,
                      rect.x, rect.y, rect.w, rect.h, self.W, self.H,
                      self.plasma_temp_k)
         if eff_len > 0:
@@ -6481,14 +7212,20 @@ class App:
                 # in view, then restore the user's zoom/pan state afterward.
                 orig_dist, orig_center = rnd.dist, rnd.center.copy()
                 rnd.dist, rnd.center = self._blade_cam(rnd, eff_len)
-                rnd.render(cache, rect, self.show_labels, self.font_sm,
-                           mouse_pos=vp_mouse, interactive=True, extra_parts=extra,
-                           fast=busy)
+                if busy:
+                    self._render_preview(rnd, cache, rect, extra)
+                else:
+                    rnd.render(cache, rect, self.show_labels, self.font_sm,
+                               mouse_pos=vp_mouse, interactive=True,
+                               extra_parts=extra, fast=False)
                 rnd.dist, rnd.center = orig_dist, orig_center
             else:
-                rnd.render(cache, rect, self.show_labels, self.font_sm,
-                           mouse_pos=vp_mouse, interactive=True, extra_parts=extra,
-                           fast=busy)
+                if busy:
+                    self._render_preview(rnd, cache, rect, extra)
+                else:
+                    rnd.render(cache, rect, self.show_labels, self.font_sm,
+                               mouse_pos=vp_mouse, interactive=True,
+                               extra_parts=extra, fast=False)
             self._scene_cache = cache
             self._render_key = cache_key
         if eff_len > 0:
@@ -6551,13 +7288,13 @@ class App:
         n = len(HILT_CLASSES) + 1
         label = self._hilt_class_label()
         txt = f"{label}  --  TAB / Shift-TAB or MODEL buttons cycle {n} hilt models"
-        img = self.font_sm.render(txt, True, C_TEXT)
+        img = _text(self.font_sm, txt, C_TEXT)
         w = img.get_width() + 20
         x = self.W // 2 - w // 2
         # shrink to the bare model name if the full hint would push over the
         # left control panel or past the right edge of the window
         if x < 212 or x + w > self.W - 10:
-            img = self.font_sm.render(label, True, C_TEXT)
+            img = _text(self.font_sm, label, C_TEXT)
             w = img.get_width() + 20
             x = max(212, min(self.W - w - 10, self.W // 2 - w // 2))
         y = self.H - 26 - img.get_height() - 16
@@ -6668,7 +7405,7 @@ class App:
         # scene number chip (e.g. "3/7") so the user knows which scene they're
         # on and how many remain -- mirrors the keycap-chip style
         scene_idx = SCENES.index(self.scene) + 1
-        chip_txt = self.font_sm.render(f"{scene_idx}/{len(SCENES)}", True, sac)
+        chip_txt = _text(self.font_sm, f"{scene_idx}/{len(SCENES)}", sac)
         cw, ch = chip_txt.get_width() + 10, chip_txt.get_height() + 4
         cxp, cyp = 28, 8
         pygame.draw.rect(self.screen, C_KEYCAP, (cxp, cyp, cw, ch), border_radius=3)
@@ -6679,13 +7416,13 @@ class App:
             cfg = f"{self.engine_warn} ({remain:.1f}s cooldown)"
             cfg_color = C_BAD
         else:
-            cfg = "ENGINE ARMED (pulsed reionize)" if self.engine_armed else "LASER ONLY (baseline)"
+            cfg = "ENGINE ARMED (pulsed seed flash)" if self.engine_armed else "LASER ONLY (baseline)"
             cfg_color = C_WARN if self.engine_armed else C_GOOD
-        img2 = self.font.render(f"engine: {cfg}", True, cfg_color)
+        img2 = _text(self.font, f"engine: {cfg}", cfg_color)
         # clamp the title so it never collides with the right-side engine
         # status -- class names + real-scale notes can run long at narrow widths
         title = f"LS.py  |  {self._scene_title()}"
-        img = self.font.render(title, True, C_TEXT)
+        img = _text(self.font, title, C_TEXT)
         title_x = cxp + cw + 8
         max_tw = (self.W - img2.get_width() - 12) - title_x - 8
         if max_tw >= 40 and img.get_width() > max_tw:
@@ -6693,8 +7430,8 @@ class App:
             while keep > 0 and len(title) > keep + 1 and \
                     self.font.size(title[:keep].rstrip() + "...")[0] > max_tw:
                 keep -= 1
-            img = self.font.render(title[:keep].rstrip() + ("..." if keep else ""),
-                                   True, C_TEXT)
+            img = _text(self.font, title[:keep].rstrip() + ("..." if keep else ""),
+                        C_TEXT)
         if max_tw >= 40:
             self.screen.blit(img, (title_x, 6))
         self.screen.blit(img2, (self.W - img2.get_width() - 12, 6))
@@ -6713,10 +7450,10 @@ class App:
         x = 10
         cy = y + 13
         for key, desc in chips:
-            kimg = self.font_sm.render(key, True, C_TEXT)
+            kimg = _text(self.font_sm, key, C_TEXT)
             kw = kimg.get_width() + 8
             kh = kimg.get_height() + 2
-            dimg = self.font_sm.render(desc, True, C_TEXT_DIM)
+            dimg = _text(self.font_sm, desc, C_TEXT_DIM)
             # stop before a chip would run past the window edge -- a half-drawn
             # hint offscreen is worse than simply omitting the rest
             if x + kw + 3 + dimg.get_width() > self.W - 8:
@@ -6749,40 +7486,42 @@ class App:
             ("LASER", None),
             (f" {PHYS['wavelength_nm']:.0f} nm, E_photon={rpt['e_photon_j']*1e19:.2f}e-19 J", C_TEXT_DIM),
             (f" focus peak I={rpt['i_focus_peak']:.2e} W/m2  "
-             f"({'below' if rpt['focus_below_threshold'] else 'ABOVE'} 1e9 threshold, "
-             f"{rpt['focus_ratio_to_threshold']:.2f}x)",
+             f"({'below' if rpt['focus_below_threshold'] else 'ABOVE'} ns-air threshold, "
+             f"{rpt['focus_ratio_to_threshold']:.2e}x)",
              C_WARN if rpt["focus_below_threshold"] else C_GOOD),
             ("PLASMA COLUMN (full blade aperture)", None),
-            (f" I={rpt['i_column']:.2e} W/m2 vs 1e9-1e11 breakdown band", C_TEXT_DIM),
+            (f" I={rpt['i_column']:.2e} W/m2 vs {rpt['air_breakdown_lo_w_m2']:.0e}-"
+             f"{rpt['air_breakdown_hi_w_m2']:.0e} W/m2 ns-air band", C_TEXT_DIM),
             (f" -> {rpt['column_ratio_to_threshold']:.2e}x threshold "
              f"({'CANNOT sustain column' if rpt['column_below_threshold'] else 'plausible'})",
              C_BAD if rpt["column_below_threshold"] else C_GOOD),
             ("THERMAL", None),
-            (f" blade radiates {rpt['blade_p_rad_w']:.3g} W to hold {self.plasma_temp_k:.0f} K glow", C_TEXT_DIM),
+            (f" blackbody upper bound {rpt['blade_p_rad_w']:.3g} W at {self.plasma_temp_k:.0f} K", C_TEXT_DIM),
             (f" laser draw: {rpt['e_form_w']:.1f} W form / {rpt['e_sus_w']:.1f} W sustain", C_TEXT_DIM),
             (f" power shortfall (blade vs laser elec.): {rpt['power_shortfall']:.2e}x", C_BAD),
             (f" laser-side may rise +{rpt['dT_stack_k']:.1f} K above ambient, grip stays AT ambient", C_GOOD),
             ("POWER BUDGET", None),
-            (f" supercap {PHYS['supercap_energy_wh']:.0f} Wh -> {rpt['runtime_h']:.1f} h @ sustain draw", C_TEXT_DIM),
+            (f" energy bank {PHYS['energy_bank_wh']:.0f} Wh -> {rpt['runtime_h']:.1f} h @ sustain draw", C_TEXT_DIM),
             ("CHEM ENGINE (internal, press F to arm)", None),
-            (f" combustor emits {rpt['p_chem_w']:.2e} W blackbody @ {PHYS['chem_chamber_temp_k']:.0f} K", C_TEXT_DIM),
+            (f" combustor emits {rpt['p_blackbody_w']:.2e} W blackbody; "
+             f"gain stage supplies {rpt['p_chem_w']:.1f} W coherent", C_TEXT_DIM),
             (f" fuel flow {rpt['fuel_flow_kg_s']*1000:.2f} g/s -> burn time {rpt['chem_runtime_s']:.1f} s", C_TEXT_DIM),
-            (f" tau_eff={rpt['cavity_tau_eff_s']*1000:.2f} ms (slow-light x{PHYS['slow_light_factor']:.0f}) -> "
+            (f" tau_eff={rpt['cavity_tau_eff_s']*1000:.2f} ms (length-weighted x{rpt['slow_light_effective_factor']:.2f}) -> "
              f"{rpt['cavity_dump_energy_j']:.1f} J/dump", C_TEXT_DIM),
             (f" dump peak {rpt['cavity_dump_peak_power_w']:.2e} W -> "
-             f"{'REIONIZES full column' if rpt['dump_reionizes_full_column'] else 'below breakdown'} "
-             f"({rpt['dump_ratio_to_threshold']:.1f}x)",
+             f"{'REIONIZES full column' if rpt['dump_reionizes_full_column'] else 'below full-column breakdown'} "
+             f"({rpt['dump_ratio_to_threshold']:.2e}x)",
              C_GOOD if rpt["dump_reionizes_full_column"] else C_BAD),
             (f" repeat {rpt['rep_rate_hz']:.1f} Hz -> "
              f"{'looks continuous' if rpt['appears_continuous'] else 'visible flicker'} (eye fusion ~50Hz)",
              C_GOOD if rpt["appears_continuous"] else C_WARN),
             (f" ~{rpt['pulses_available']:.0f} pulses available per cartridge set", C_TEXT_DIM),
             ("ENGINE HEAT REJECTION (HfC crucible + MLI + heat pipes)", None),
-            (f" waste heat {rpt['waste_heat_w']:.2e} W ({(1-PHYS['chem_eta_photon'])*100:.0f}% of chem input, "
-             f"eta={PHYS['chem_eta_photon']*100:.0f}%)", C_TEXT_DIM),
-            (f" heat pipes capture {PHYS['heat_pipe_capture_frac']*100:.0f}% -> radiator needs "
-             f"{rpt['captured_w']:.2e} W, has {rpt['radiator_capacity_w']:.1f} W", C_BAD),
-            (f" shortfall -> {PHYS['buffer_mass_kg']*1000:.0f}g buffer absorbs rest, "
+            (f" waste heat {rpt['waste_heat_w']:.2e} W ({(1-rpt['chem_eta_overall'])*100:.1f}% of chem input, "
+             f"coherent eta={rpt['chem_eta_overall']*100:.2f}%)", C_TEXT_DIM),
+            (f" heat-pipe transport limit {rpt['heat_pipe_capacity_w']:.0f} W vs "
+             f"{rpt['captured_goal_w']:.2e} W capture goal; radiator only {rpt['radiator_capacity_w']:.1f} W", C_BAD),
+            (f" total unrejected heat -> {PHYS['buffer_mass_kg']*1000:.0f}g buffer/structure absorbs it, "
              f"{rpt['thermal_runtime_s']:.2f} s to limit", C_WARN),
             (f" engine runtime: min(fuel {rpt['chem_runtime_s']:.1f}s, thermal {rpt['thermal_runtime_s']:.2f}s) "
              f"= {rpt['engine_runtime_s']:.2f} s", C_BAD),
@@ -6790,12 +7529,12 @@ class App:
              f"(steady-state impossible)", C_BAD),
             ("ASPIRATIONAL SOLID BEAM (NOT built)", None),
             (f" target n / BEC critical n_c: {rpt['ratio_solid']:.2e}x", C_BAD),
-            (f"'{BLADE_NAME}' -- OPTIMISED arc blade (python3 LS.py --engineer)", None),
-            (f" clash {eng['clash_force_opt_n']:.0f} N @ {eng['i_design_a']:.0f} A; "
-             f"Z-pinch {eng['p_mag_pa']/1000:.1f} kPa -> {eng['solid_percent']:.0f}% SOLID", C_GOOD),
-            (f" self-contained: {eng['power']['hilt_glow_s']:.0f} s/hilt, "
-             f"{eng['power']['backpack_glow_s']:.0f} s/backpack ({eng['p_arc_w']/1e6:.1f} MW arc)", C_GOOD),
-            (f" LETHAL weapon by design -> {eng['n_pass']} of {eng['n_total']} functions PASS", C_WARN),
+            (f"'{BLADE_NAME}' -- plasma-arc scaling study (python3 LS.py --engineer)", None),
+            (f" Ampere-force arithmetic {eng['clash_force_opt_n']:.0f} N @ {eng['i_design_a']:.0f} A; "
+             f"magnetic pressure reference {eng['solid_percent']:.0f}%, zero shear", C_WARN),
+            (f" power scaling: {eng['power']['hilt_glow_s']:.0f} s with a multi-kg pack "
+             f"({eng['p_arc_w']/1e6:.1f} MW arc) -- not a closed hilt", C_WARN),
+            (f" hazard bounded; buildable-today PASS count {eng['n_pass']} of {eng['n_total']}", C_WARN),
         ]
         # keep the panel inside the viewport: on short windows the tail lines
         # would otherwise draw under the bottom keycap bar
@@ -6810,10 +7549,10 @@ class App:
                 pygame.draw.rect(self.screen, ac,
                                  (x + 6, yy + 3, 3, self.font_sm.get_height() - 4),
                                  border_radius=1)
-                img = self.font_sm.render(text, True, ac)
+                img = _text(self.font_sm, text, ac)
                 self.screen.blit(img, (x + 14, yy))
             else:
-                img = self.font_sm.render(text, True, color)
+                img = _text(self.font_sm, text, color)
                 self.screen.blit(img, (x + 14, yy))
             yy += 15
 
@@ -6854,10 +7593,10 @@ class App:
                 pygame.draw.rect(self.screen, ac,
                                  (x + 6, yy + 3, 3, self.font_sm.get_height() - 4),
                                  border_radius=1)
-                img = self.font_sm.render(text, True, ac)
+                img = _text(self.font_sm, text, ac)
                 self.screen.blit(img, (x + 14, yy))
             else:
-                img = self.font_sm.render(text, True, color)
+                img = _text(self.font_sm, text, color)
                 self.screen.blit(img, (x + 14, yy))
             yy += 15
 
@@ -6874,7 +7613,7 @@ class App:
             bx = x + i * (box_w + 16)
             # box with the stage's colour as a left stripe + dark fill
             _panel(self.screen, bx, y, box_w, box_h, alpha=225, accent=color)
-            img = self.font_sm.render(label, True, color)
+            img = _text(self.font_sm, label, color)
             self.screen.blit(img, (bx + 8, y + (box_h - img.get_height()) // 2))
             # arrow to the next stage
             if i < n - 1:
@@ -6913,8 +7652,8 @@ class App:
             ("[6] HOLD: EIT dark state", C_ACCENT),
             (f"   control OFF -> pure spin wave; {r['storage_demo_s']:.0f} s storage is real"
              f" (Pr:YSO)", C_GOOD),
-            (f"   held {r['n_held_m3']:.2e} /m3 -> {r['gas_pressure_pa']/1000:.1f} kPa ="
-             f" {r['solid_pct_buffer']:.0f}% SOLID", C_GOOD),
+            (f"   held {r['n_held_m3']:.2e} /m3 -> {r['gas_pressure_pa']/1000:.1f} kPa pressure"
+             " reference; no static shear", C_WARN),
             ("[8] PISTON: pushed out by more light", C_ACCENT),
             (f"   v_front = Phi/(n*A): {r['power_demo_w']*1e9:.2f} nW -> {r['v_demo_m_s']:.0f} m/s;"
              f" cut supply, it stops", C_GOOD),
@@ -6928,15 +7667,15 @@ class App:
             (f"   STORED ({z['extinction_db']:.0f} dB gate) {z['v_res_best_m_s']:.1e} m/s ="
              f" {z['orders_below_c']:.0f} orders < c", C_GOOD),
             (f"   drift over the WHOLE hold: {z['drift_best_fm']:.2f} fm", C_GOOD),
-            (f"     = 2*pi*L/(sqrt(OD)*ext): hold time cancels, duration is free", C_TEXT_DIM),
-            (f"   -> {z['floor_margin']:.0f}x below the host ions' own {z['zero_point_pm']:.2f} pm"
-             f" zero-point spread", C_GOOD if z["below_zero_point_floor"] else C_BAD),
+            ("     = 2*pi*L/(sqrt(OD)*ext): hold time cancels, duration is free", C_TEXT_DIM),
+            (f"   -> {z['floor_margin']:.0f}x below the host-ion zero-point REFERENCE"
+             " (not a position floor)", C_WARN),
             ("=> BEAM STABILIZATION + EXIT GAP  (SECTION 4b-3)", None),
             (f"   bare {bs['waist_um']:.0f} um column spreads {bs['spread_ratio']:.0f}x over the blade"
              f" (z_R={bs['rayleigh_m']*1000:.0f} mm)", C_TEXT_DIM),
             (f"   P_cr = 3.77L^2/(8*pi*n0*n2) = {bs['p_cr_medium_w']*1000:.2f} mW;"
              f" pump is {bs['trapped_in_medium']:.0f}x over", C_TEXT_DIM),
-            (f"   -> SELF-TRAPPED: a soliton, not a diverging glow",
+            ("   -> SELF-TRAPPED: a soliton, not a diverging glow",
              C_GOOD if bs["beam_is_stabilized"] else C_BAD),
             (f"   (same formula gives {bs['p_cr_air_gw']:.1f} GW in air = the measured"
              f" filament threshold)", C_TEXT_DIM),
@@ -6945,7 +7684,7 @@ class App:
             (f"   -> exit gap CLOSES by {bs['orders_gap_closed']:.1f} orders", C_GOOD),
             (f"   residual is THERMAL: {bs['plasma_ratio']:.0f}x Doppler/window at"
              f" {PHYS['plasma_temp_K']:.0f} K", C_BAD),
-            (f"   -> hold it OR cut with it, not both", C_BAD),
+            ("   -> hold it OR cut with it, not both", C_BAD),
         ]
         self._draw_line_panel(lines, w=min(520, self.W - 20), y_offset=26)
 
@@ -6960,7 +7699,7 @@ class App:
         label_gap = 6
         item_ws = []
         for label, color in layers:
-            lw = self.font_sm.size(label)[0]
+            lw = _text(self.font_sm, label, C_TEXT).get_width()
             item_ws.append(12 + label_gap + lw)   # chip(10) + gap + label
         total = sum(item_ws) + chip_gap * (n - 1)
         cx = x + max(0, (w - total) // 2)
@@ -6970,7 +7709,7 @@ class App:
             pygame.draw.rect(self.screen, color, (cx, y + 5, 10, 10), border_radius=2)
             pygame.draw.rect(self.screen, (10, 12, 16), (cx, y + 5, 10, 10), 1, border_radius=2)
             cx += 12 + label_gap
-            img = self.font_sm.render(label, True, C_TEXT)
+            img = _text(self.font_sm, label, C_TEXT)
             self.screen.blit(img, (cx, y + 3))
             cx += self.font_sm.size(label)[0] + chip_gap
 
@@ -6998,9 +7737,9 @@ class App:
             (f"   10% squeeze pushes back only {b['spring_force_n']*1000:.2f} mN", C_BAD),
             ("4) HOLDING RESISTANCE (superfluid dynamics)", C_ACCENT),
             (f"   Landau v_c={b['v_crit_m_s']/1000:.0f} km/s >> {b['swing_speed_m_s']:.0f} m/s swing", C_TEXT_DIM),
-            (f"   -> slow motion slips through FRICTIONLESS (no grip)", C_BAD),
+            ("   -> slow motion slips through FRICTIONLESS (no grip)", C_BAD),
             (f"   Deborah De={b['deborah']:.1e} << 1 -> flows like a fluid,", C_TEXT_DIM),
-            (f"      parts around a strike (cannot hit/be hit)", C_BAD),
+            ("      parts around a strike (cannot hit/be hit)", C_BAD),
             ("5) STATIC SHEAR -- the parry", C_ACCENT),
             (f"   superfluid shear=0; supersolid (period {b['supersolid_period_um']:.1f} um)", C_TEXT_DIM),
             (f"   still off by {1/b['shear_margin']:.1e}x -> CANNOT parry", C_BAD),
@@ -7008,14 +7747,14 @@ class App:
             (f"   T_max={b['t_ceiling_k']:.0f} K; plasma is {b['thermal_ratio']:.0f}x too hot",
              C_BAD),
         ]
-        # REDEFINED 'solid light' = maximally-dense photon gas (the buildable win)
+        # Thermal photon/plasma references: explicitly not solid light.
         eng = self._rpt(engineered_saber_report)
         lines += [
-            ("=> SOLID LIGHT, REDEFINED: dense photon gas", None),
-            (f"   density {eng['photon_density_m3']:.1e} /m3 (target 1e20-1e25)", C_GOOD),
-            (f"   radiation {eng['rad_pressure_pa']:.0f} Pa + Z-pinch {eng['p_mag_pa']/1000:.1f} kPa "
-             f"= {eng['solid_percent']:.0f}% SOLID", C_GOOD),
-            (f"   resists slow push, flows around fast (real, not rigid)", C_TEXT_DIM),
+            ("=> DENSE PHOTON/PLASMA REFERENCE -- NOT SOLID LIGHT", None),
+            (f"   thermal photon density {eng['photon_density_m3']:.1e} /m3 below target", C_BAD),
+            (f"   radiation {eng['rad_pressure_pa']:.2f} Pa + Z-pinch {eng['p_mag_pa']/1000:.1f} kPa "
+             f"pressure reference; zero static shear", C_WARN),
+            ("   plasma can exert force and heat, but it remains a fluid -- not a rigid blade", C_TEXT_DIM),
         ]
         self._draw_line_panel(lines, y_offset=26)
 
@@ -7084,10 +7823,10 @@ class App:
             (f" fluence {r['fluence_j_cm2']:.1e} J/cm2 = {r['ablation_margin']:.0e}x ablation", C_GOOD),
             (f" beam stays {r['spot_at_range_mm']:.0f} mm tight at {PHYS['blaster_range_m']:.0f} m", C_TEXT_DIM),
             ("HONEST WALLS", C_ACCENT),
-            (f" handheld p-B11 fusion: never reached net energy (WALL)", C_BAD),
+            (" handheld p-B11 fusion: never reached net energy (WALL)", C_BAD),
             (f" 'solid bolt' is LIGHT: flies at c, recoil {r['recoil_ns']*1000:.2f} mN.s "
              f"({r['recoil_ns']/15.0:.0e}x a bullet)", C_BAD),
-            (f" -> real fusion-pumped DEW; the slow glowing slug is fiction", C_WARN),
+            (" -> real fusion-pumped DEW; the slow glowing slug is fiction", C_WARN),
             ("DURABILITY (hilt upgrades applied)", C_ACCENT),
             (f" {r['durability']['stack_mm']:.0f}mm Insulatrix sleeve: skin "
              f"{r['durability']['skin_c']:.0f} C after a "
@@ -7095,7 +7834,7 @@ class App:
              f"({'safe' if r['durability']['skin_safe'] else 'HOT'})",
              C_GOOD if r['durability']['skin_safe'] else C_BAD),
             (f" cooling+vents {'shed' if r['durability']['rejects_waste'] else 'partially shed'} "
-             f"the {r['durability']['p_waste_w'] + r['durability']['p_shot_mean_w']:.0f}W "
+             f"the {r['durability']['p_heat_total_w']:.0f}W "
              f"load; {r['durability']['pellets_per_mag']} shots/mag",
              C_GOOD if r['durability']['rejects_waste'] else C_WARN),
             (f" service: {r['durability']['limiting']['part']} at "
@@ -7193,7 +7932,7 @@ class App:
         bom_h = 22 + rows_max * rowh + 8
         _panel(self.screen, bx, byy, bw, bom_h, alpha=225, accent=bp)
         pygame.draw.rect(self.screen, bp, (bx, byy, bw, bom_h), 1)
-        self.screen.blit(self.font_sm.render("BILL OF MATERIALS  (L x OD, measured live)", True, bp),
+        self.screen.blit(_text(self.font_sm, "BILL OF MATERIALS  (L x OD, measured live)", bp),
                          (bx + 10, byy + 4))
         pygame.draw.line(self.screen, bp, (bx, byy + 20), (bx + bw, byy + 20), 1)
         for i, (nm, zlen, dia, _z0, _z1) in enumerate(bom[:rows_max]):
@@ -7202,9 +7941,9 @@ class App:
             # subtle row striping for scanability
             if i % 2 == 1:
                 pygame.draw.rect(self.screen, (20, 26, 38), (bx + 1, yy - 1, bw - 2, rowh))
-            self.screen.blit(self.font_sm.render(f"{i+1:2d} {label}", True, C_TEXT), (bx + 10, yy))
+            self.screen.blit(_text(self.font_sm, f"{i+1:2d} {label}", C_TEXT), (bx + 10, yy))
             dtxt = f"{zlen*1000:5.1f} x {dia*1000:5.1f}"
-            self.screen.blit(self.font_sm.render(dtxt, True, C_TEXT_DIM),
+            self.screen.blit(_text(self.font_sm, dtxt, C_TEXT_DIM),
                              (bx + bw - self.font_sm.size(dtxt)[0] - 6, yy))
 
         # title block (bottom-right)
@@ -7214,7 +7953,7 @@ class App:
         pygame.draw.rect(self.screen, bp, (tx, ty, tb_w, tb_h), 1)
         pygame.draw.line(self.screen, bp, (tx, ty + 22), (tx + tb_w, ty + 22), 1)
         pygame.draw.line(self.screen, bp, (tx + tb_w * 0.62, ty + 22), (tx + tb_w * 0.62, ty + tb_h), 1)
-        self.screen.blit(self.font_sm.render("LS.py -- LIGHTSABER ENGINEERING DIGITAL TWIN", True, bp),
+        self.screen.blit(_text(self.font_sm, "LS.py -- LIGHTSABER ENGINEERING DIGITAL TWIN", bp),
                          (tx + 10, ty + 4))
         view_lbl = self.scene.upper()
         if self.scene == "hilt" and self.hilt_cls:
@@ -7222,10 +7961,10 @@ class App:
         left = [f"VIEW: {view_lbl}", "SCALE: to-scale (SI, mm)", f"PARTS: {len(bom)}"]
         right = [f"OAL: {self._dim_string(zmax - zmin)}", f"OD: {self._dim_string(2*rmax)}", "REV A | SHEET 1/1"]
         for i, r in enumerate(left):
-            self.screen.blit(self.font_sm.render(r, True, C_TEXT), (tx + 6, ty + 28 + i * 16))
+            self.screen.blit(_text(self.font_sm, r, C_TEXT), (tx + 6, ty + 28 + i * 16))
         for i, r in enumerate(right):
             col = C_TEXT_DIM if i == 2 else C_TEXT
-            self.screen.blit(self.font_sm.render(r, True, col), (tx + int(tb_w * 0.62) + 6, ty + 28 + i * 16))
+            self.screen.blit(_text(self.font_sm, r, col), (tx + int(tb_w * 0.62) + 6, ty + 28 + i * 16))
 
     def _draw_hover_card(self):
         part = self._rend().active_part()
@@ -7246,7 +7985,7 @@ class App:
         x, y = 10, max(34, self.H - 26 - h - 8)
         # accent stripe ties the card to the highlighted part in the 3D view
         _panel(self.screen, x, y, w, h, accent=C_ACCENT)
-        img = self.font.render(part.name, True, C_ACCENT)
+        img = _text(self.font, part.name, C_ACCENT)
         self.screen.blit(img, (x + 12, y + 6))
         # thin separator under the title
         pygame.draw.line(self.screen, C_PANEL_EDGE,
@@ -7255,7 +7994,7 @@ class App:
         for s in lines[:max(0, (h - 30) // 16)]:
             # bullet dot instead of a hyphen -- reads cleaner at small sizes
             pygame.draw.circle(self.screen, C_ACCENT_DIM, (x + 14, yy + 7), 2)
-            img = self.font_sm.render(s, True, C_TEXT_DIM)
+            img = _text(self.font_sm, s, C_TEXT_DIM)
             self.screen.blit(img, (x + 22, yy))
             yy += 16
 
@@ -7320,7 +8059,7 @@ class App:
                          (x + 12, y + 36), (x + w - 12, y + 36), 1)
         # page indicator chip (top-right) when content is paged
         if n_pages > 1:
-            chip_txt = self.font_sm.render(f"page {page + 1}/{n_pages}", True, C_TEXT)
+            chip_txt = _text(self.font_sm, f"page {page + 1}/{n_pages}", C_TEXT)
             cw_, ch_ = chip_txt.get_width() + 12, chip_txt.get_height() + 4
             cxp = x + w - cw_ - 10
             cyp = y + 10
@@ -7334,7 +8073,7 @@ class App:
                 if wln is None:
                     yy += 8
                     continue
-                self.screen.blit(self.font_sm.render(wln, True, C_TEXT), (cx, yy))
+                self.screen.blit(_text(self.font_sm, wln, C_TEXT), (cx, yy))
                 yy += 16
         self.screen.set_clip(clip)
 
@@ -7396,14 +8135,13 @@ class App:
             "     stationary, shorten the store, deepen the medium, or improve the switch.",
             "     Duration itself is free.",
             "",
-            "  THE FLOOR: the excitation rides on host ions whose OWN positions are defined",
-            f"     only to their zero-point spread, u = sqrt(hbar/(2 m w_D)) = {z['zero_point_pm']:.2f} pm.",
-            f"     The residual drift is {z['floor_margin']:.0f}x smaller than that. You cannot say where",
-            f"     the column is to better than {z['zero_point_pm']:.1f} pm in the first place, and it moves",
-            f"     {z['drift_best_fm']:.1f} fm. Below this floor 'more stationary' is not a physical",
-            "     statement -- so this is as close to zero as the question can be taken.",
+            "  REFERENCE SCALE: host-ion zero-point vibration is",
+            f"     u = sqrt(hbar/(2 m w_D)) = {z['zero_point_pm']:.2f} pm, and the conditional drift is",
+            f"     {z['floor_margin']:.0f}x smaller. This is only a comparison scale, NOT a fundamental",
+            "     position floor for a collective spin wave; decoherence, leakage and material",
+            "     imperfections set the real storage limit.",
             "",
-            f"  AND THE PISTON at ITS floor: one photon per {z['hold_max_s']/3600:.0f} h hold gives",
+            f"  AND THE PISTON one-photon reference: one photon per {z['hold_max_s']/3600:.0f} h hold gives",
             f"     v_front = {z['v_piston_floor_m_s']:.3e} m/s -> the column advances "
             f"{z['piston_advance_pm']:.0f} pm over the hold.",
         ]
@@ -7420,7 +8158,9 @@ class App:
             "Focused Gaussian intensity:  I_avg = P / (pi w0^2),  I_peak = 2 I_avg",
             f"  P={PHYS['laser_power_w']:.0f} W, w0={PHYS['beam_waist_um']:.0f} um  ->  "
             f"I_peak = {rpt['i_focus_peak']:.3e} W/m^2",
-            f"  real air-breakdown band ~1e9-1e11 W/m^2  ->  margin {rpt['focus_ratio_to_threshold']:.2f}x threshold",
+            f"  real ns air-breakdown band ~{rpt['air_breakdown_lo_w_m2']:.0e}-"
+            f"{rpt['air_breakdown_hi_w_m2']:.0e} W/m^2 ({rpt['air_breakdown_lo_w_m2']/1e4:.0e}-"
+            f"{rpt['air_breakdown_hi_w_m2']/1e4:.0e} W/cm^2) -> margin {rpt['focus_ratio_to_threshold']:.2e}x threshold",
             "",
             "Same power spread over the FULL blade cross-section (diameter as ignited):",
             f"  I_column = P/(pi r^2) = {rpt['i_column']:.3e} W/m^2  "
@@ -7429,7 +8169,7 @@ class App:
             "     2-5 cm column ionized along its own length: that needs a different",
             "     beam geometry (filamentation/Bessel-beam) or vastly more power.",
             "",
-            "Blackbody radiative loss:  P = eps sigma A (T^4 - Tamb^4)",
+            "Blackbody upper-bound radiative loss:  P = eps sigma A (T^4 - Tamb^4)",
             f"  T={self.plasma_temp_k:.0f} K, A={rpt['blade_area_m2']:.4f} m^2  ->  "
             f"P_rad = {rpt['blade_p_rad_w']:.3e} W",
             f"  laser electrical draw available: {rpt['e_sus_w']:.1f} W  ->  "
@@ -7453,14 +8193,17 @@ class App:
             "   MLI only earns its keep where it's actually hot: the engine bay, below)",
             "",
             "Supercap/battery runtime:  t = E_wh / P_w",
-            f"  {PHYS['supercap_energy_wh']:.0f} Wh / {rpt['e_sus_w']:.1f} W  ->  {rpt['runtime_h']:.1f} hours",
+            f"  {PHYS['energy_bank_wh']:.0f} Wh / {rpt['e_sus_w']:.1f} W  ->  {rpt['runtime_h']:.1f} hours",
             "",
             "INTERNAL CHEM ENGINE -- combustor blackbody emission (Stefan-Boltzmann,",
-            "same formula as the blade's radiative loss above, used here as a SOURCE):",
-            f"  P = eps sigma A (T^4-Tamb^4), T={PHYS['chem_chamber_temp_k']:.0f} K  ->  "
-            f"P_chem = {rpt['p_chem_w']:.3e} W",
-            f"  fuel flow = P/(eta_photon * HoC) = {rpt['fuel_flow_kg_s']*1000:.2f} g/s "
-            f"(eta={PHYS['chem_eta_photon']*100:.0f}%, Al/O2 HoC=31 MJ/kg)",
+            "same formula as the blade's radiative loss above, used here as a PUMP):",
+            f"  P_bb = eps sigma A (T^4-Tamb^4), T={PHYS['chem_chamber_temp_k']:.0f} K  ->  "
+            f"{rpt['p_blackbody_w']:.3e} W broadband",
+            f"  direct passive cavity coupling is only {rpt['direct_cavity_blackbody_fraction']:.2e}",
+            "  -> an active pumped-gain/conversion stage is mandatory, not optional:",
+            f"  coherent input = {rpt['pump_to_coherent_eff']*100:.1f}% of pump = {rpt['p_chem_w']:.2f} W",
+            f"  fuel flow = P/(eta_overall * HoC) = {rpt['fuel_flow_kg_s']*1000:.2f} g/s "
+            f"(eta={rpt['chem_eta_overall']*100:.2f}%, Al/O2 mix HoC=16.4 MJ/kg)",
             f"  {DIMS['cartridges']}x {DIMS['cartridge_mass_g']:.0f} g cartridges -> burn time "
             f"{rpt['chem_runtime_s']:.1f} s (a brief flare, not continuous)",
             "",
@@ -7468,7 +8211,7 @@ class App:
             "high-finesse laser-cavity buildup) + a SEPARATE inline PhC slow-light segment:",
             f"  finesse F = pi sqrt(R)/(1-R), R={PHYS['cavity_mirror_R']:.5f}  ->  F={rpt['cavity_finesse']:.0f}",
             f"  intrinsic photon lifetime tau = -L/(c ln R)  ->  tau={rpt['cavity_tau_intrinsic_s']*1e6:.2f} us",
-            f"  slow light HOLDS it longer: tau_eff = tau * {PHYS['slow_light_factor']:.0f}  ->  "
+            f"  inline slow light is length-weighted: effective x{rpt['slow_light_effective_factor']:.2f}  ->  "
             f"tau_eff = {rpt['cavity_tau_eff_s']*1000:.2f} ms",
             "",
             "Cavity-dump energy (closed shutter charges, then opens -- an RC-charging",
@@ -7482,27 +8225,31 @@ class App:
             "",
             "Does the dump re-ionize the FULL blade column (not just a focused spot)?",
             f"  I = P_peak/(pi r^2) = {rpt['dump_column_intensity_w_m2']:.3e} W/m^2 vs "
-            f"1e9-1e11 breakdown band",
+            f"{rpt['air_breakdown_lo_w_m2']:.0e}-{rpt['air_breakdown_hi_w_m2']:.0e} W/m^2 ns-air band",
             f"  -> {rpt['dump_ratio_to_threshold']:.2e}x threshold: "
-            f"{'YES, full column reionizes' if rpt['dump_reionizes_full_column'] else 'no, still too weak'}",
+            f"{'YES, full column reionizes' if rpt['dump_reionizes_full_column'] else 'no, full-column reionization is impossible'}",
+            f"  at the lower edge of the band the same pulse could seed only a ~"
+            f"{rpt['breakdown_spot_d_mm']:.1f} mm focal filament, not the 30 mm blade aperture",
             "",
-            "Repetition rate (recharge ~3 tau_eff between dumps) vs. human flicker fusion:",
-            f"  charge time = 3 tau_eff = {rpt['charge_time_s']*1000:.2f} ms  ->  "
+            "Repetition rate (partial-charge dumping) vs. human flicker fusion:",
+            f"  charge time = {rpt['charge_lifetimes']:.1f} tau_eff = {rpt['charge_time_s']*1000:.2f} ms "
+            f"({rpt['charge_fill_fraction']*100:.0f}% fill)  ->  "
             f"rep rate = {rpt['rep_rate_hz']:.1f} Hz",
             f"  vs {PHYS['human_flicker_fusion_hz']:.0f} Hz flicker-fusion threshold: "
             f"{'reads as steady glow' if rpt['appears_continuous'] else 'reads as a visible strobe'}",
             f"  ~{rpt['pulses_available']:.0f} pulses available before the cartridges deplete",
-            "  (honest conclusion: this engine cannot replace the blade's continuous",
-            "   radiative loss, but it CAN periodically re-ionize the full column --",
-            "   a real, useful, and physically distinct contribution)",
+            "  (honest conclusion: this engine can neither replace the blade's continuous",
+            "   radiative loss nor re-ionize the full column; at best it can seed a",
+            "   millimetre-scale focal plasma, which does not create a macroscopic blade)",
             "",
             "ENGINE HEAT REJECTION -- only eta_photon of the chemical input becomes",
             "useful light; the rest is waste heat the HfC crucible/heat pipes/radiator",
             "/buffer must manage (real: this is why chemical rockets need active cooling):",
             f"  P_input = P_chem/eta = {rpt['p_chem_input_w']:.3e} W  ->  "
             f"waste = {rpt['waste_heat_w']:.3e} W",
-            f"  heat pipes capture {PHYS['heat_pipe_capture_frac']*100:.0f}%  ->  "
-            f"{rpt['captured_w']:.3e} W reaches the radiator",
+            f"  heat-pipe capture goal = {rpt['captured_goal_w']:.3e} W, but four 3 mm pipes "
+            f"have only an optimistic {rpt['heat_pipe_capacity_w']:.0f} W transport capacity",
+            "  energy conservation: uncaptured heat does not vanish -- total waste minus actual rejection heats the buffer/structure",
             f"  radiator (rad+conv): P = eps*sigma*A*(T^4-Tamb^4) + h*A*dT, "
             f"A={rpt['radiator_area_m2']*1e4:.1f} cm^2  ->  {rpt['radiator_capacity_w']:.1f} W capacity",
             f"  shortfall {rpt['net_to_buffer_w']:.3e} W must go into a thermal buffer:",
@@ -7535,8 +8282,8 @@ class App:
             "",
             "step 1 -- MASS from slow light:  m = (E_photon / c^2) * n_g",
             f"  group index n_g = {b['n_group']:.0f} (real PhC/EIT slow light)",
-            f"  -> v_g = {b['v_g_frac_c']*100:.1f}% of c,  m_eff = {b['m_eff_kg']:.2e} kg",
-            f"     (~{b['m_eff_vs_electron']:.1e} electron masses; the more you slow it, the heavier)",
+            f"  -> v_g = {b['v_g_frac_c']*100:.1f}% of c,  assumed m_eff = {b['m_eff_kg']:.2e} kg",
+            f"     (~{b['m_eff_vs_electron']:.1e} electron masses; curvature-dependent, NOT n_g-proportional)",
             "",
             "step 2 -- INTERACTION via a nonlinear medium (photons ignore each other in vacuum):",
             f"  Rydberg-EIT blockade  r_b = (C6 / hbar / Gamma)^(1/6) = {b['rydberg_blockade_um']:.0f} um",
@@ -7635,7 +8382,7 @@ class App:
             "  taper length is where they bind simultaneously (optimize_phc_taper):",
             "    adiabatic following   A = a*n_g^2*|d delta/dz|/(2 coeff^2) <= 1   -> n_g ~ sqrt(L)",
             "    disorder backscatter  alpha(n_g) = alpha_ref (n_g/n_ref)^2         -> n_g ~ 1/sqrt(L)",
-            f"      (alpha ~ n_g^2 is real: Hughes, Ramunno, Young & Sipe, PRL 94, 033903 (2005))",
+            "      (alpha ~ n_g^2 is real: Hughes, Ramunno, Young & Sipe, PRL 94, 033903 (2005))",
             f"    crossing: L = {r['taper_len_um']:.1f} um, n_g = {r['n_g_max']:.1f}",
             f"      adiabatic limit {r['n_g_adiabatic']:.1f} == disorder limit {r['n_g_disorder']:.1f}  "
             f"(agree: {'yes' if r['limits_agree'] else 'no'})",
@@ -7658,7 +8405,7 @@ class App:
             f"{r['store_len_um']:.0f} um",
             f"      -> v_g = {r['v_g_eit_m_s']:.2f} m/s   (n_g = {r['n_g_eit']:.2e}; photon fraction "
             f"{r['photon_fraction_on']:.1e})",
-            f"      real: 17 m/s measured in a Na BEC (Hau et al., Nature 397, 594 (1999))",
+            "      real: 17 m/s measured in a Na BEC (Hau et al., Nature 397, 594 (1999))",
             f"    control OFF: theta -> {r['theta_off_deg']:.0f} deg. The excitation is a PURE atomic spin",
             "      wave: v_g is EXACTLY zero and there is no propagating photon component",
             "      left that could run off. It is stationary because it is, briefly, matter.",
@@ -7666,14 +8413,14 @@ class App:
             "      (Heinze, Hubrich & Halfmann, PRL 111, 033601 (2013))",
             "",
             "step 6 -- HOW MUCH IT HOLDS.  Two ceilings; the lower one governs:",
-            f"    one excitation per dopant ion x write efficiency: {r['n_store_cap_m3']:.2e} m^-3",
+            f"    collective spin-wave ceiling (1% excitation): {r['n_store_cap_m3']:.2e} m^-3",
             f"    spill over the band-edge wall (g*n = dE):        {r['n_spill_m3']:.2e} m^-3",
             f"    -> held at n = {r['n_held_m3']:.2e} m^-3, limited by the {r['held_by']}",
-            f"    that IS inside this project's 1e20-1e25 m^-3 'solid light' band: "
+            f"    that IS inside this project's 1e20-1e25 m^-3 target-density band: "
             f"{'yes' if r['in_solid_band'] else 'no'}",
-            f"    photon-gas pressure P = n*E/3 = {r['gas_pressure_pa']/1000:.1f} kPa = "
-            f"{r['solid_pct_buffer']:.0f}% 'solid'",
-            f"    (for scale, the Z-pinch blade route reaches ~10 kPa -- this is comparable)",
+            f"    isotropic pressure reference P = n*E/3 = {r['gas_pressure_pa']/1000:.1f} kPa"
+            " (not shear strength)",
+            "    (do not compare this with a mechanical modulus: pressure is not rigidity)",
             f"    but the store is small: {r['n_stored_photons']:.2e} photons = "
             f"{r['e_stored_j']*1e12:.3f} pJ in {r['mode_area_um2']:.3f} um^2 x {r['store_len_um']:.0f} um",
             "",
@@ -7685,7 +8432,7 @@ class App:
             f"{r['v_demo_m_s']:.0f} m/s (walking pace)",
             "    cut the supply and the front stops dead -- the speed is set by the pump,",
             "    not by c. That is exactly the mechanism described, as one conservation law.",
-            f"  SATURATION: v_front cannot exceed c, so one channel accepts at most",
+            "  SATURATION: v_front cannot exceed c, so one channel accepts at most",
             f"    P_max = c*n*A*E_ph = {r['piston_max_pump_w']*1000:.0f} mW. The design's "
             f"{r['pump_power_w']:.0f} W pump is",
             f"    {r['pump_power_w']/r['piston_max_pump_w']:.0f}x over -> it must be split across "
@@ -7741,18 +8488,15 @@ class App:
             "     a hot plasma arc that genuinely cuts and clashes. Not one object doing both.",
             "",
             "",
-            "CONCLUSION: every element the brief asks for is now present and computed.",
-            f"Light is buffered, decelerated by a derived {r['taper_len_um']:.0f} um chirp, stopped dead by",
-            f"a dark state, held by a {r['barrier_ev']:.3f} eV band-edge wall at {r['n_held_m3']:.1e} m^-3",
-            f"({r['gas_pressure_pa']/1000:.0f} kPa = {r['solid_pct_buffer']:.0f}% 'solid'), advanced only by "
-            "fresh light arriving behind it,",
-            f"stabilized against diffraction by self-trapping ({bs['trapped_in_medium']:.0f}x over critical),",
-            f"and -- once the column is seeded -- kept slow OUTSIDE the hilt at "
-            f"{bs['v_seeded_m_s']:.2f} m/s",
-            f"over a full {bs['blade_len_m']:.1f} m.",
+            "CONCLUSION: every element is represented computationally, but not realized as a blade.",
+            f"The microscale chain buffers and decelerates light over {r['taper_len_um']:.0f} um, with a",
+            f"{r['barrier_ev']:.3f} eV band-edge wall and conditional EIT storage at {r['n_held_m3']:.1e} m^-3.",
+            "That is a cryogenic integrated-photonics model, not a macroscopic rigid blade:",
+            "the pressure number is not shear strength, the best materials are composites, and",
+            "the open-column seeded/duty-cycle path remains frontier arithmetic rather than hardware.",
             "",
-            "The irreducible residual is not a missing mechanism. It is a TEMPERATURE:",
-            "a beam of solid light can be held, or it can cut, but not both at once.",
+            "The irreducible residual is not a missing mechanism. It is temperature, scale and coherence:",
+            "cold media can store light, hot plasma can cut, but neither becomes a rigid solid-light blade.",
         ]
         if self.scene == "buffer":
             self._draw_overlay("BUFFER / STOP / BIND / PISTON MATH  (M: next page / close)", buffer_lines)
@@ -7899,6 +8643,167 @@ def hilt_layer_face_temps(stack, t_face_k, t_burn_s):
     return out
 
 
+def engine_wall_transient_report(bay_stack, wall_m, t_burn_s,
+                                  hot_k=None, n_cells=300, n_steps=800,
+                                  hfc_t_mm=None, geometry_scale=1.0):
+    """Fixed-hot-face transient through the HfC liner, bay insulation and shell.
+
+    This replaces the old arbitrary parasitic-leak lump with an explicit 1-D
+    finite-volume diffusion calculation. The inside face is held at the
+    blackbody-emitter temperature because that surface must actually be hot
+    to emit; the outside rejects heat by a linearised convection+radiation
+    boundary. Planar geometry is conservative for this thin annular stack
+    (cylindrical spreading would lower the flux somewhat). Perfect interfacial
+    contact and temperature-independent properties are still approximations,
+    so the result is an engineering screening model, not a combustor design.
+    """
+    hot_k = PHYS["chem_chamber_temp_k"] if hot_k is None else hot_k
+    if t_burn_s <= 0.0 or n_cells < 24 or n_steps < 10:
+        return dict(face_temps=[], outer_surface_k=PHYS["T_amb_K"],
+                    profile_k=[], layer_edges_m=[], hot_k=hot_k,
+                    model="no burn")
+
+    hfc_t_mm = DIMS["hfc_crucible_t_mm"] if hfc_t_mm is None else hfc_t_mm
+    layers = [("hfc_crucible", hfc_t_mm, PHYS["k_hfc_w_mk"],
+               PHYS["rho_hfc_kg_m3"], PHYS["cp_hfc_j_kgk"])]
+    for mat_key, t_mm in bay_stack:
+        m = HILT_INS_MATS[mat_key]
+        layers.append((mat_key, t_mm, m["k"], m["rho"], m["cp"]))
+    layers.append(("shell", wall_m * 1000.0, PHYS["k_shell_w_mk"],
+                   PHYS["rho_shell_kg_m3"], PHYS["cp_shell_j_kgk"]))
+
+    total_t_m = sum(t_mm for _, t_mm, *_ in layers) * MM
+    dx = total_t_m / n_cells
+    x = (np.arange(n_cells) + 0.5) * dx
+    bounds = [0.0]
+    for _, t_mm, *_ in layers:
+        bounds.append(bounds[-1] + t_mm * MM)
+
+    k = np.empty(n_cells)
+    rho_cp = np.empty(n_cells)
+    layer_index = np.zeros(n_cells, dtype=int)
+    for idx, (_, t_mm, kk, rho, cp) in enumerate(layers):
+        sel = (x >= bounds[idx]) & ((x < bounds[idx + 1]) if idx < len(layers) - 1
+                                    else (x <= bounds[idx + 1]))
+        k[sel] = kk
+        rho_cp[sel] = max(rho * cp, 1.0)
+        layer_index[sel] = idx
+    if np.any(rho_cp <= 1.0) or np.any(k <= 0.0):
+        return dict(face_temps=[], outer_surface_k=float("nan"), profile_k=[],
+                    layer_edges_m=bounds, hot_k=hot_k, model="invalid properties")
+
+    # Face conductances. Perfect-contact interfaces use the harmonic mean.
+    kf = 2.0 * k[:-1] * k[1:] / np.maximum(k[:-1] + k[1:], 1e-30)
+    dt = t_burn_s / n_steps
+    a_lo = np.zeros(n_cells - 1)
+    a_diag = np.zeros(n_cells)
+    a_hi = np.zeros(n_cells - 1)
+    source = np.zeros(n_cells)
+
+    # Left fixed-temperature boundary. The first cell centre is dx/2 from it.
+    g_hot = 2.0 * k[0] / dx                         # W/m2-K
+    # Right surface: conduction over half a cell in series with a linearised
+    # convection+radiation film. h ~ 15 W/m2-K is a reasonable ambient-air
+    # screening value near room temperature; radiation is small there.
+    h_out = 15.0
+    g_out = 1.0 / (dx / (2.0 * k[-1]) + 1.0 / h_out)
+
+    for i in range(n_cells):
+        g_left = (kf[i - 1] / dx) if i > 0 else g_hot
+        g_right = (kf[i] / dx) if i < n_cells - 1 else g_out
+        capacitance = rho_cp[i] * dx
+        a_diag[i] = -(g_left + g_right) / capacitance
+        if i > 0:
+            a_lo[i - 1] = g_left / capacitance
+        else:
+            source[i] += g_left * hot_k / capacitance
+        if i < n_cells - 1:
+            a_hi[i] = g_right / capacitance
+        else:
+            source[i] += g_right * PHYS["T_amb_K"] / capacitance
+
+    # Constant-coefficient backward Euler; factor the tridiagonal system once.
+    be_diag = 1.0 - dt * a_diag
+    be_lo = -dt * a_lo
+    be_hi = -dt * a_hi
+    cprime = np.zeros(n_cells - 1)
+    pivot = np.zeros(n_cells)
+    pivot[0] = be_diag[0]
+    if n_cells > 1:
+        cprime[0] = be_hi[0] / pivot[0]
+    for i in range(1, n_cells):
+        pivot[i] = be_diag[i] - be_lo[i - 1] * cprime[i - 1]
+        if i < n_cells - 1:
+            cprime[i] = be_hi[i] / pivot[i]
+    if np.any(np.abs(pivot) < 1e-30) or not np.all(np.isfinite(pivot)):
+        return dict(face_temps=[], outer_surface_k=float("nan"), profile_k=[],
+                    layer_edges_m=bounds, hot_k=hot_k, model="factorisation failed")
+
+    def solve_be(rhs):
+        y = np.empty(n_cells)
+        y[0] = rhs[0] / pivot[0]
+        for i in range(1, n_cells):
+            y[i] = (rhs[i] - be_lo[i - 1] * y[i - 1]) / pivot[i]
+        xout = np.empty(n_cells)
+        xout[-1] = y[-1]
+        for i in range(n_cells - 2, -1, -1):
+            xout[i] = y[i] - cprime[i] * xout[i + 1]
+        return xout
+
+    temps = np.full(n_cells, PHYS["T_amb_K"], dtype=float)
+    rhs_source = dt * source
+    scipy_solver = None
+    if _sp_diags is not None and _sp_factorized is not None:
+        try:
+            mat = _sp_diags((be_lo, be_diag, be_hi), (-1, 0, 1), format="csc")
+            scipy_solver = _sp_factorized(mat)
+        except Exception:
+            scipy_solver = None
+    heat_in_j_m2 = 0.0
+    if scipy_solver is not None:
+        for _ in range(n_steps):
+            prev_first = float(temps[0])
+            temps = scipy_solver(temps + rhs_source)
+            heat_in_j_m2 += g_hot * (hot_k - 0.5 * (prev_first + float(temps[0]))) * dt
+    else:
+        for _ in range(n_steps):
+            prev_first = float(temps[0])
+            temps = solve_be(temps + rhs_source)
+            heat_in_j_m2 += g_hot * (hot_k - 0.5 * (prev_first + float(temps[0]))) * dt
+
+    # Reconstruct perfect-contact interface temperatures from adjacent cell
+    # centres. The first layer's inner face is the emitter temperature itself.
+    face_temps = []
+    for idx, (name, *_rest) in enumerate(layers):
+        if idx == 0:
+            t_face = hot_k
+        else:
+            cells = np.flatnonzero(layer_index == idx)
+            j = int(cells[0]) if len(cells) else n_cells - 1
+            if j == 0:
+                t_face = float(temps[0])
+            else:
+                # Equal half-cell distances, flux continuity:
+                # kL(TL-Tf)=kR(Tf-TR).
+                t_face = float((k[j - 1] * temps[j - 1] + k[j] * temps[j])
+                               / (k[j - 1] + k[j]))
+        face_temps.append((name, t_face))
+
+    q_out = g_out * (float(temps[-1]) - PHYS["T_amb_K"])
+    outer_surface_k = float(temps[-1] - q_out * dx / (2.0 * k[-1]))
+    hot_face_area_m2 = (cylinder_surface_area(
+        DIMS["combustor_len_mm"] * MM, DIMS["combustor_d_mm"] * MM)
+        * max(0.0, geometry_scale) ** 2)
+    wall_heat_j = heat_in_j_m2 * hot_face_area_m2
+    return dict(face_temps=face_temps, outer_surface_k=outer_surface_k,
+                profile_k=temps.copy(), layer_edges_m=bounds,
+                hot_k=hot_k, dx_m=dx, dt_s=dt, h_out_w_m2k=h_out,
+                heat_in_j_m2=heat_in_j_m2, hot_face_area_m2=hot_face_area_m2,
+                wall_heat_j=wall_heat_j,
+                model=("1-D planar finite-volume transient; fixed emitter inner "
+                       "face, perfect contacts, linearised outer convection+radiation"))
+
+
 def hilt_bending_check(wall_m=None, scale=1.0):
     """The hilt as a cantilevered tube under a sword-block lateral load at the
     blade end: max fibre stress vs the shell's working strength (3x safety).
@@ -7918,18 +8823,21 @@ def hilt_bending_check(wall_m=None, scale=1.0):
 def hilt_hybrid_stack_report(stack=None, wall_m=None, scale=1.0):
     """Live-computed thermal/structural verdict for the hybridized hilt:
     the grip-skin temperature (bare-hand check), the bay skin during one
-    burn (transient erfc, not the old steady-state fantasy), every bay
+    burn (finite-volume transient, not the old steady-state fantasy), every bay
     layer's service-temperature margin, the bending margin, and the
     crucible melt margin."""
     stack = stack if stack is not None else HILT_HYBRID_SPEC["bay_stack"]
     wall_m = wall_m if wall_m is not None else DIMS["grip_wall_mm"] * MM
     rpt = full_feasibility_report()
     grip = hilt_grip_heat_split(HILT_HYBRID_SPEC["grip_stack"], wall_m, scale)
-    t_interior, dt_interior = hilt_interior_heatup_k(
-        rpt["parasitic_w"], rpt["engine_runtime_s"],
-        interior_mass_kg=0.12 * scale ** 3)
-    face_temps = hilt_layer_face_temps(stack, t_interior, rpt["engine_runtime_s"])
-    bay_skin = face_temps[-1][1] if face_temps else PHYS["T_amb_K"]
+    wall_transient = engine_wall_transient_report(
+        stack, wall_m, rpt["engine_runtime_s"],
+        hfc_t_mm=DIMS["hfc_crucible_t_mm"], geometry_scale=scale)
+    wall_faces = wall_transient["face_temps"]
+    face_temps = [(mk, t) for mk, t in wall_faces if mk in HILT_INS_MATS]
+    t_interior = wall_transient["hot_k"]
+    dt_interior = t_interior - PHYS["T_amb_K"]
+    bay_skin = wall_transient["outer_surface_k"]
     violations = [(mk, round(t, 1)) for mk, t in face_temps
                   if t > HILT_INS_MATS[mk]["t_max"]]
     struct_ok, sigma_mpa = hilt_bending_check(wall_m, scale)
@@ -7939,7 +8847,12 @@ def hilt_hybrid_stack_report(stack=None, wall_m=None, scale=1.0):
         grip_frac_out=grip["frac_out"], grip_q_w=grip["q_w"],
         bay_skin_k=bay_skin, bay_skin_c=bay_skin - 273.15,
         t_interior_k=t_interior, dt_interior_k=dt_interior,
-        face_temps=face_temps, layer_violations=violations,
+        face_temps=face_temps, wall_face_temps=wall_faces,
+        engine_wall_model=wall_transient["model"],
+        wall_heat_j=wall_transient["wall_heat_j"],
+        wall_heat_fraction_of_waste=(wall_transient["wall_heat_j"]
+                                      / max(1e-30, rpt["waste_heat_w"] * rpt["engine_runtime_s"])),
+        layer_violations=violations,
         struct_ok=struct_ok, sigma_mpa=sigma_mpa,
         crucible_margin_k=crucible_margin,
         engine_runtime_s=rpt["engine_runtime_s"],
@@ -7957,8 +8870,9 @@ def hilt_mass_budget(spec=None):
 
     Honest scope note: this covers the hand-held hilt AS BUILT (chemical
     engine config). The arc-blade VARIANT in --system needs a 1.5 kg fuel
-    charge + a 10 kg external pack -- those are separate systems, not this
-    hilt, and the budget says so explicitly rather than hiding them.
+    charge + a 12 kg external pack (PHYS backpack_fuel_kg) -- those are
+    separate systems, not this hilt, and the budget says so explicitly
+    rather than hiding them.
 
     A spec dict (see _class_spec) re-prices the same inventory for a
     weight-class variant: option flags strip or keep the engine module,
@@ -7970,14 +8884,14 @@ def hilt_mass_budget(spec=None):
     D, P = DIMS, PHYS
     wall = spec.get("wall_mm", D["grip_wall_mm"]) * MM
     has_engine = spec.get("engine", True)
-    has_fusion = spec.get("fusion", True)
+    has_fusion = spec.get("fusion", False)
     has_cone = spec.get("cone", True)
     has_glove = spec.get("glove", True)
     n_cart = spec.get("cartridges", D["cartridges"])
     grip_stack = spec.get("grip_stack", HILT_HYBRID_SPEC["grip_stack"])
     bay_stack = spec.get("bay_stack", HILT_HYBRID_SPEC["bay_stack"])
     buffer_kg = spec.get("buffer_kg", P["buffer_mass_kg"])
-    pack_wh = spec.get("pack_wh", P["supercap_energy_wh"])
+    pack_wh = spec.get("pack_wh", P["energy_bank_wh"])
     parts = []
 
     def annulus_vol(r_out, r_in, z0, z1):
@@ -7985,7 +8899,7 @@ def hilt_mass_budget(spec=None):
 
     head_r = D["head_od_mm"] * MM / 2.0 * sc
     grip_r = D["grip_od_mm"] * MM / 2.0 * sc
-    bay_r = D["engine_bay_od_mm"] * MM / 2.0 * sc
+    bay_r = (spec.get("bay_od_mm", D["engine_bay_od_mm"] * sc) * MM / 2.0)
     pom_r = D["pommel_od_mm"] * MM / 2.0 * sc
     head_l = D["head_len_mm"] * MM * sc
     z_grip0, z_eng0 = head_l, head_l + D["grip_len_mm"] * MM * sc
@@ -8064,7 +8978,7 @@ def hilt_mass_budget(spec=None):
     if has_engine:
         parts.append(("combustor (Inconel)",
                       math.pi * comb_r ** 2 * comb_len * 0.55 * 8300.0))
-    hfc_t = D["hfc_crucible_t_mm"] * MM
+    hfc_t = spec.get("hfc_t_mm", D["hfc_crucible_t_mm"]) * MM
     if has_engine:
         parts.append(("HfC crucible liner",
                       annulus_vol(comb_r + hfc_t, comb_r, -0.002, comb_len + 0.002)
@@ -8085,17 +8999,19 @@ def hilt_mass_budget(spec=None):
                * D["engine_bay_len_mm"] * MM * sc * 0.6)
     if has_engine:
         parts.append(("radiator fins (Al)", fin_vol * 2700.0))
-        parts.append(("thermal buffer (carbon foam)", buffer_kg))
-        # SOEC regenerator: electrolyses the captured Al2O3 ash back to
-        # Al + O2 between uses -- the reactant is a WORKING MASS, not a
-        # consumable (see fuel_regeneration_report).
-        parts.append(("fuel regenerator (SOEC cell)", 0.015 * sc ** 3))
+        parts.append(("thermal buffer (%s)" % P["buffer_material"], buffer_kg))
+        # No internal regenerator: a molten-salt alumina electrolyser is a
+        # dock appliance, not a safe 15 g part inside a handheld hilt. The
+        # sealed cartridges are removed/docked for regeneration.
 
-    # ---- pommel internals ---------------------------------------------------
-    if has_fusion:
-        parts.append(("minuscule p-B11 reactor", P["fusion_reactor_mass_kg"]))
+    # ---- grip/pommel internals ----------------------------------------------
+    # The energy bank is packaged in the grip bore (see hilt_packaging_report);
+    # cartridges, docking manifold and any explicitly-assumed fusion brick are
+    # in the pommel.
     parts.append(("energy bank (%.0f Wh Li-ion)" % pack_wh,
                   pack_wh / P["pack_wh_per_kg"]))
+    if has_fusion:
+        parts.append(("minuscule p-B11 reactor", P["fusion_reactor_mass_kg"]))
     parts.append(("driver PCB + button", 0.007))
     parts.append(("grip pads + seals + fasteners", 0.018 * sc ** 2))
 
@@ -8112,9 +9028,157 @@ def hilt_mass_budget(spec=None):
         target_kg=P["hilt_mass_target_kg"],
         meets_target=total <= P["hilt_mass_target_kg"],
         margin_g=(P["hilt_mass_target_kg"] - total) * 1000.0,
-        note=("arc-blade variant (--system) needs 1.5 kg fuel + a ~10 kg "
-              "external pack -- a DIFFERENT system, not this hilt"),
+        note=("arc-blade variant (--system) needs 1.5 kg fuel + a "
+              f"{P['backpack_fuel_kg']:.0f} kg external pack -- a DIFFERENT system, not this hilt"),
         spec=spec,
+    )
+
+
+def hilt_packaging_report(spec=None):
+    """Volumetric packaging audit for the handheld hilt.
+
+    Mass closure alone is not sufficient: the parts also have to fit inside
+    the real bores left after shell wall and insulation thicknesses. This
+    report therefore distinguishes solid displaced volume (what must fit)
+    from empty envelope volume (what a coil mostly is), and it checks the
+    pommel/grip as well as the engine bay. The buffer volume uses the actual
+    buffer material density rather than treating mass as volumeless."""
+    spec = spec if spec is not None else {}
+    sc = spec.get("scale", 1.0)
+    D, P = DIMS, PHYS
+    wall = spec.get("wall_mm", D["grip_wall_mm"]) * MM
+    bay_stack = spec.get("bay_stack", HILT_HYBRID_SPEC["bay_stack"])
+    grip_stack = spec.get("grip_stack", HILT_HYBRID_SPEC["grip_stack"])
+    has_engine = spec.get("engine", True)
+    has_fusion = spec.get("fusion", False)
+    n_cart = spec.get("cartridges", D["cartridges"])
+    buffer_kg = spec.get("buffer_kg", P["buffer_mass_kg"])
+    pack_wh = spec.get("pack_wh", P["energy_bank_wh"])
+
+    def cyl_cm3(r_m, len_m):
+        return math.pi * r_m * r_m * len_m * 1e6
+
+    def annulus_cm3(r_out_m, r_in_m, len_m):
+        return math.pi * (r_out_m ** 2 - r_in_m ** 2) * len_m * 1e6
+
+    # ---- available bores ----------------------------------------------------
+    # Use the same minimum-bore floor as the mass budget: below a certain
+    # scale the combustor + crucible + fixed wall/insulation gauges simply
+    # cannot shrink with the cosmetic hilt scale.
+    bay_len = D["engine_bay_len_mm"] * MM * sc
+    bay_stack_t = sum(t for _, t in bay_stack) * MM
+    comb_r_floor = D["combustor_d_mm"] * MM / 2.0 * sc
+    bay_nominal_r = spec.get("bay_od_mm", D["engine_bay_od_mm"] * sc) * MM / 2.0
+    bay_r_out = (max(bay_nominal_r,
+                     wall + bay_stack_t + comb_r_floor + 0.002)
+                 if has_engine else bay_nominal_r)
+    bay_r_in = bay_r_out - wall - bay_stack_t
+    bay_bore_cm3 = cyl_cm3(bay_r_in, bay_len) if bay_r_in > 0 else 0.0
+
+    pom_r_in = D["pommel_od_mm"] * MM / 2.0 * sc - wall
+    pom_len = D["pommel_len_mm"] * MM * sc - wall       # rear cap consumes one wall
+    pommel_bore_cm3 = cyl_cm3(pom_r_in, pom_len) if pom_r_in > 0 else 0.0
+
+    grip_len = D["grip_len_mm"] * MM * sc
+    grip_stack_t = sum(t for _, t in grip_stack) * MM
+    grip_r_out = max(D["grip_od_mm"] * MM / 2.0 * sc,
+                     wall + grip_stack_t + 0.010)
+    grip_r_in = grip_r_out - wall - grip_stack_t
+    grip_bore_cm3 = cyl_cm3(grip_r_in, grip_len) if grip_r_in > 0 else 0.0
+
+    # ---- engine-bay solid displaced volumes ---------------------------------
+    comb_r = D["combustor_d_mm"] * MM / 2.0 * sc
+    comb_len = D["combustor_len_mm"] * MM * sc
+    combustor_cm3 = (cyl_cm3(comb_r, comb_len) * 0.55
+                     if has_engine else 0.0)               # same fill model as mass budget
+    hfc_t = spec.get("hfc_t_mm", D["hfc_crucible_t_mm"]) * MM
+    hfc_cm3 = (annulus_cm3(comb_r + hfc_t, comb_r, comb_len + 0.004 * sc)
+               if has_engine else 0.0)
+    coil_r = D["cavity_coil_od_mm"] * MM / 2.0 * sc
+    ctube_r = D["cavity_tube_d_mm"] * MM / 2.0 * sc
+    path = D["cavity_turns"] * 2.0 * math.pi * coil_r
+    # waveguide material plus a conservative 3 cm^3 support/feedthrough allowance
+    coil_cm3 = (cyl_cm3(ctube_r, path) + 3.0 * sc ** 3) if has_engine else 0.0
+    shutter_cm3 = 2.0 * sc ** 3 if has_engine else 0.0
+    hp_cm3 = ((D["heat_pipe_count"] * math.pi * (D["heat_pipe_d_mm"] * MM / 2.0) ** 2
+               * 0.024 * sc) * 1e6 if has_engine else 0.0)
+    buffer_cm3 = buffer_kg / P["buffer_density_kg_m3"] * 1e6 if has_engine else 0.0
+    plumbing_reserve_cm3 = 2.5 * sc ** 3 if has_engine else 0.0
+    bay_items = [
+        ("thermal buffer", buffer_cm3),
+        ("combustor structure", combustor_cm3),
+        ("HfC crucible", hfc_cm3),
+        ("cavity waveguide + supports", coil_cm3),
+        ("shutter/actuator allowance", shutter_cm3),
+        ("heat pipes", hp_cm3),
+        ("valves/feedthrough reserve", plumbing_reserve_cm3),
+    ]
+    bay_solid_cm3 = sum(v for _, v in bay_items)
+    bay_packing = bay_solid_cm3 / bay_bore_cm3 if bay_bore_cm3 > 0 else float("inf")
+    # Solid-volume closure is necessary but not sufficient: the largest rigid
+    # cylindrical envelope must also fit through the bore with assembly
+    # clearance. The coil radius is the helix centreline radius plus its tube.
+    core_envelope_radius_m = max(
+        comb_r + hfc_t,
+        coil_r + ctube_r,
+    ) if has_engine else 0.0
+    bay_radial_clearance_mm = (bay_r_in - core_envelope_radius_m) * 1000.0
+    bay_radial_fit = (not has_engine) or bay_radial_clearance_mm >= 0.5
+    # 85% is a practical upper limit for conformal machined parts once wiring,
+    # gas passages, expansion gaps and assembly clearance are included.
+    bay_fit = bay_packing <= 0.85 and bay_radial_fit
+
+    # ---- pommel solid displaced volumes --------------------------------------
+    cart_r = D["cartridge_d_mm"] * MM / 2.0 * sc
+    cart_len = D["cartridge_len_mm"] * MM * sc
+    cartridge_cm3 = n_cart * cyl_cm3(cart_r, cart_len) * 1.35   # + rack shells/valves
+    fusion_cm3 = P["fusion_reactor_volume_cm3"] if has_fusion else 0.0
+    pommel_reserve_cm3 = 8.0 * sc ** 3                         # wiring, cap, feed manifold
+    pommel_items = [
+        ("reactant cartridge rack", cartridge_cm3),
+        ("optional assumed fusion reactor", fusion_cm3),
+        ("wiring/manifold/docking reserve", pommel_reserve_cm3),
+    ]
+    pommel_solid_cm3 = sum(v for _, v in pommel_items)
+    pommel_packing = pommel_solid_cm3 / pommel_bore_cm3 if pommel_bore_cm3 > 0 else float("inf")
+    cart_spacing_m = cart_r + 0.0005 * sc
+    cart_rack_radius_m = (max(0, n_cart - 1) * cart_spacing_m + cart_r)
+    cart_radial_clearance_mm = (pom_r_in - cart_rack_radius_m) * 1000.0
+    cart_radial_fit = n_cart == 0 or cart_radial_clearance_mm >= 0.5
+    pommel_fit = pommel_packing <= 0.85 and cart_radial_fit
+
+    # ---- grip energy bank -----------------------------------------------------
+    pack_cm3 = pack_wh / P["pack_wh_per_l"] * 1000.0
+    grip_reserve_cm3 = 12.0 * sc ** 3                        # busbar, BMS, wiring, button pass-through
+    grip_solid_cm3 = pack_cm3 + grip_reserve_cm3
+    grip_packing = grip_solid_cm3 / grip_bore_cm3 if grip_bore_cm3 > 0 else float("inf")
+    grip_fit = grip_packing <= 0.85
+    # A single rigid cylinder of the specified diameter is only a visual proxy;
+    # a real pack would be a conformal cell array. Still report the proxy clearance.
+    cylinder_clearance_mm = (2.0 * grip_r_in - D["supercap_d_mm"] * MM * sc) * 1000.0
+
+    return dict(
+        bay_bore_cm3=bay_bore_cm3, bay_solid_cm3=bay_solid_cm3,
+        bay_packing_fraction=bay_packing, bay_fit=bay_fit, bay_items=bay_items,
+        bay_inner_radius_mm=bay_r_in * 1000.0,
+        core_envelope_radius_mm=core_envelope_radius_m * 1000.0,
+        bay_radial_clearance_mm=bay_radial_clearance_mm,
+        bay_radial_fit=bay_radial_fit,
+        pommel_bore_cm3=pommel_bore_cm3, pommel_solid_cm3=pommel_solid_cm3,
+        pommel_packing_fraction=pommel_packing, pommel_fit=pommel_fit,
+        pommel_items=pommel_items, pommel_inner_radius_mm=pom_r_in * 1000.0,
+        cartridge_rack_radius_mm=cart_rack_radius_m * 1000.0,
+        cartridge_radial_clearance_mm=cart_radial_clearance_mm,
+        cartridge_radial_fit=cart_radial_fit,
+        grip_bore_cm3=grip_bore_cm3, grip_solid_cm3=grip_solid_cm3,
+        grip_packing_fraction=grip_packing, grip_fit=grip_fit,
+        pack_volume_cm3=pack_cm3, grip_inner_radius_mm=grip_r_in * 1000.0,
+        proxy_cylinder_clearance_mm=cylinder_clearance_mm,
+        buffer_volume_cm3=buffer_cm3,
+        all_fit=bay_fit and pommel_fit and grip_fit,
+        note=("solid displacement audit: empty coil envelope volume is not counted "
+              "as occupied, but the dense buffer is; cartridges live in the pommel "
+              "rack rather than overlapping the bay insulation"),
     )
 
 
@@ -8123,24 +9187,25 @@ def hilt_mass_budget(spec=None):
 # =============================================================================
 
 def oam_topological_charge(blade_d_mm=None, wavelength_m=None):
-    """The topological charge l of the blade's optical vortex. A spiral PhC
-    with N_twist arms imparting a 2*pi*l phase ramp over one pitch gives
-    l = (pitch / lambda) * sin(twist_angle). For a tightly twisted crystal
-    the charge is set by the geometry: l = D_blade / (2 * pitch), where the
-    pitch is the spiral's axial period. Higher l = tighter twist = more OAM.
+    """Topological charge l of the modelled optical-vortex mode.
 
-    Design point: l=3 (a triple-helix blade), matching the hilt's 3-arm
-    glass spiral. This is the 'twisted light shaft' the brief describes.
-    The charge is set by the PHYS constant and the pitch is DERIVED from it
-    (pitch = pi*D/l), so the geometry and the OAM mode are always consistent."""
+    l is an input design choice of a spiral phase plate/fork hologram/chiral
+    mode converter: the azimuthal phase is exp(i l phi). It is NOT determined
+    by the blade diameter or by the visible macroscopic hilt spiral. The
+    visual three-arm structure is only a symbolic representation of the chosen
+    l=3 mode."""
     return PHYS.get("oam_topological_charge", 3)
 
 
-def oam_angular_momentum_per_photon_j(topological_charge=1):
+def oam_angular_momentum_per_photon_js(topological_charge=1):
     """Each photon in an LG_l mode carries l*hbar of orbital angular momentum
-    (Allen et al., PRL 45, 8265, 1992). For l=3 this is 3*hbar -- three times
-    the spin angular momentum of a circularly-polarised photon."""
+    (Allen et al., PRL 45, 8265, 1992). Units are J*s, not J."""
     return topological_charge * hbar
+
+
+def oam_angular_momentum_per_photon_j(topological_charge=1):
+    """Backward-compatible alias; despite the legacy name the value is J*s."""
+    return oam_angular_momentum_per_photon_js(topological_charge)
 
 
 def oam_torque_on_target_nm(blade_power_w, topological_charge=1, wavelength_m=None):
@@ -8155,21 +9220,31 @@ def oam_torque_on_target_nm(blade_power_w, topological_charge=1, wavelength_m=No
 
 
 def spiral_phc_pitch_m(topological_charge=1, blade_d_mm=None):
-    """The axial pitch of the spiral photonic crystal -- the distance over
-    which the lattice rotates by 2*pi. For a chiral PhC the pitch is set by
-    the topological charge and the blade diameter: pitch = pi * D / l.
-    This is the structural twist that imparts OAM to the guided mode."""
+    """Axial pitch of the *macroscopic visual/structural* spiral in the hilt.
+
+    This is a display/mechanical layout convention (pi D / l), not the pitch
+    of the optical helical phase surface and not a derivation of the OAM
+    charge. Real OAM generation is performed by wavelength-scale phase
+    structures; the large glass spiral is symbolic alignment packaging."""
     blade_d_mm = DIMS["blade_d_mm"] if blade_d_mm is None else blade_d_mm
     return math.pi * blade_d_mm * MM / max(1, topological_charge)
 
 
 def spiral_phc_twist_rate_rad_m(topological_charge=1, blade_d_mm=None):
-    """Twist rate (rad/m) of the chiral photonic crystal. This is the rate
-    at which the lattice rotates around the propagation axis. The hilt's
-    glass spiral housing matches this twist rate exactly -- the mechanical
-    and optical structures are designed in synch."""
+    """Twist rate (rad/m) of the macroscopic structural/display spiral."""
     pitch = spiral_phc_pitch_m(topological_charge, blade_d_mm)
     return 2.0 * math.pi / pitch if pitch > 0 else 0.0
+
+
+def oam_phase_pitch_m(topological_charge=1, wavelength_m=None):
+    """Axial pitch of the helical *optical phase surface* for exp(i l phi).
+
+    Phase is k z + l phi - omega t. Following one phase surface through a
+    full azimuthal turn advances z by l lambda. This is independent of blade
+    diameter and is the correct scale for the optical phase-front rotation
+    rate."""
+    wavelength_m = PHYS["wavelength_nm"] * NM if wavelength_m is None else wavelength_m
+    return abs(topological_charge) * wavelength_m
 
 
 def phc_mirror_reflectivity_db(mirror_len_m=None, a_stop_m=None, gap_ratio=None):
@@ -8200,7 +9275,157 @@ def phc_mirror_reflectivity_db(mirror_len_m=None, a_stop_m=None, gap_ratio=None)
     return -10.0 * math.log10(1.0 - r_total)
 
 
-def thermal_glove_report():
+def fabric_transient_burn_time_s(plies, exposure_w_m2, t_burn_k,
+                                 t_amb_k, mode="heat_flux",
+                                 fixed_outer_k=None, n_cells=80,
+                                 max_seconds=180.0,
+                                 outer_failure_k=None, return_detail=False,
+                                 dt_s=None):
+    """Small finite-volume transient through a multilayer fabric layup.
+
+    ``plies`` are ordered outer-to-inner as (name, thickness_mm, k, kg/m2,
+    cp). This replaces the old lumped-fabric heat-capacity approximation,
+    which both used the wrong absorptivity for the TPP mixed radiant/
+    convective exposure and ignored the finite diffusion time through the
+    aerogel batt. The inner face is treated as adiabatic (conservative skin-
+    contact limit); the outer face receives either a constant heat flux or a
+    fixed contact temperature. It is still a 1-D protective-clothing
+    approximation, but the diffusion physics and units are real."""
+    if exposure_w_m2 < 0.0 or n_cells < 12:
+        return 0.0
+    total_t_m = sum(p[1] for p in plies) * MM
+    dx = total_t_m / n_cells
+    # cumulative layer boundaries, robust to rounding
+    bounds = [0.0]
+    for p in plies:
+        bounds.append(bounds[-1] + p[1] * MM)
+    k = np.empty(n_cells)
+    rho_cp = np.empty(n_cells)
+    x = (np.arange(n_cells) + 0.5) * dx
+    for (name, tmm, kk, gsm, cp), lo, hi in zip(plies, bounds[:-1], bounds[1:]):
+        sel = (x >= lo) & (x < hi if hi < total_t_m else x <= hi)
+        rho = gsm / max(tmm * MM, 1e-9)       # gsm is actually kg/m2 here
+        k[sel] = kk
+        rho_cp[sel] = max(rho * cp, 1.0)
+    # harmonic-mean interface conductivity. The explicit stability limit is
+    # needlessly strict for a mm-thick fabric, so integrate the linear finite-
+    # volume system with backward Euler and a factored tridiagonal matrix.
+    kf = 2.0 * k[:-1] * k[1:] / np.maximum(k[:-1] + k[1:], 1e-30)
+    if not np.all(np.isfinite(kf)) or np.any(kf <= 0.0):
+        return float("inf")
+
+    fixed = mode == "fixed_outer" and fixed_outer_k is not None
+    start = 0
+    nn = n_cells
+    a_lo = np.zeros(nn - 1)
+    a_diag = np.zeros(nn)
+    a_hi = np.zeros(nn - 1)
+    source = np.zeros(nn)
+
+    # Continuous coefficients of dT/dt = A T + source for the finite-volume
+    # nodes. Positive face flux is inward (increasing cell index).
+    boundary_coef = (2.0 * k[0] / (dx * dx)) if fixed else 0.0
+    for j in range(nn):
+        i = start + j
+        rcv = rho_cp[i]
+        in_coef = kf[i - 1] / (dx * dx) if i > 0 else boundary_coef
+        out_coef = kf[i] / (dx * dx) if i < n_cells - 1 else 0.0
+        a_diag[j] = -(in_coef + out_coef) / rcv
+        if j > 0:
+            a_lo[j - 1] = in_coef / rcv
+        elif fixed:
+            source[j] += in_coef * fixed_outer_k / rcv
+        if j < nn - 1:
+            a_hi[j] = out_coef / rcv
+        if i == 0 and not fixed:
+            source[j] += exposure_w_m2 / (rcv * dx)
+
+    if dt_s is None:
+        # Accuracy, not stability, sets the step (backward Euler is stable for
+        # any dt). Do not let the arbitrary max_seconds horizon coarsen the
+        # integration: use a fraction of the fastest cell diffusion time.
+        cell_diffusion_s = np.min(rho_cp * dx * dx / k)
+        dt = min(max_seconds / 3000.0, 1.0 * float(cell_diffusion_s))
+    else:
+        dt = float(dt_s)
+    if dt <= 0.0 or not math.isfinite(dt):
+        return float("inf")
+    be_diag = 1.0 - dt * a_diag
+    be_lo = -dt * a_lo
+    be_hi = -dt * a_hi
+
+    # Factor the constant backward-Euler tridiagonal matrix once.
+    cprime = np.zeros(max(nn - 1, 1))
+    pivot = np.zeros(nn)
+    pivot[0] = be_diag[0]
+    if nn > 1:
+        cprime[0] = be_hi[0] / pivot[0]
+    for i in range(1, nn):
+        pivot[i] = be_diag[i] - be_lo[i - 1] * cprime[i - 1]
+        if i < nn - 1:
+            cprime[i] = be_hi[i] / pivot[i]
+    if np.any(np.abs(pivot) < 1e-30) or not np.all(np.isfinite(pivot)):
+        return float("inf")
+
+    def solve_be(rhs):
+        y = np.empty(nn)
+        y[0] = rhs[0] / pivot[0]
+        for i in range(1, nn):
+            y[i] = (rhs[i] - be_lo[i - 1] * y[i - 1]) / pivot[i]
+        xout = np.empty(nn)
+        xout[-1] = y[-1]
+        for i in range(nn - 2, -1, -1):
+            xout[i] = y[i] - cprime[i] * xout[i + 1]
+        return xout
+
+    t = np.full(n_cells, t_amb_k, dtype=float)
+    time_s = 0.0
+    t_outer_failure_s = None
+    n_steps = int(math.ceil(max_seconds / dt))
+    scipy_solver = None
+    if _sp_diags is not None and _sp_factorized is not None:
+        try:
+            mat = _sp_diags((be_lo, be_diag, be_hi), (-1, 0, 1), format="csc")
+            scipy_solver = _sp_factorized(mat)
+        except Exception:
+            scipy_solver = None
+
+    def step_be(rhs):
+        if scipy_solver is not None:
+            return scipy_solver(rhs)
+        return solve_be(rhs)
+
+    for _ in range(n_steps):
+        prev_inner = float(t[-1])
+        prev_outer = float(t[0])
+        rhs = t[start:].copy() + dt * source
+        t[start:] = step_be(rhs)
+        step_end_s = time_s + dt
+        time_s = step_end_s
+        if (t_outer_failure_s is None and outer_failure_k is not None
+                and t[0] >= outer_failure_k):
+            denom = float(t[0]) - prev_outer
+            frac = ((outer_failure_k - prev_outer) / denom) if denom > 0.0 else 1.0
+            t_outer_failure_s = step_end_s - dt + max(0.0, min(1.0, frac)) * dt
+        if t[-1] >= t_burn_k:
+            denom = float(t[-1]) - prev_inner
+            frac = ((t_burn_k - prev_inner) / denom) if denom > 0.0 else 1.0
+            t_cross_s = step_end_s - dt + max(0.0, min(1.0, frac)) * dt
+            if return_detail:
+                return dict(t_inner_burn_s=t_cross_s,
+                            t_outer_failure_s=t_outer_failure_s,
+                            outer_failure_k=outer_failure_k,
+                            outer_temp_k=float(t[0]), inner_temp_k=float(t[-1]))
+            return t_cross_s
+    if return_detail:
+        return dict(t_inner_burn_s=float("inf"),
+                    t_outer_failure_s=t_outer_failure_s,
+                    outer_failure_k=outer_failure_k,
+                    outer_temp_k=float(t[0]), inner_temp_k=float(t[-1]))
+    return float("inf")
+
+
+def _compute_thermal_glove_report():
     """The 4-ply fabric thermal glove -- a real NFPA-1971-style layup of the
     same ply classes used in structural/proximity firefighting gear, plus an
     aerogel-felt batt of the Aspen Spaceloft glove-liner class:
@@ -8222,8 +9447,9 @@ def thermal_glove_report():
     safe (hilt_hybrid_stack_report). The glove's real jobs are (a) radiant
     shielding against incidental blade exposure, (b) contact protection
     against the 400 K fin pack and (c) comfort/abrasion. At the blade's
-    full MW-class radiant flux its rating buys SECONDS, which the model
-    reports rather than hiding -- no real fabric stops that flux."""
+    full MW-class radiant flux at closest grip geometry its rating is only
+    sub-second, which the model reports rather than hiding -- no real fabric
+    stops that flux."""
     plies = [
         ("aluminized PBI/para-aramid outer shell",
          DIMS["glove_shell_t_mm"], PHYS["glove_shell_k_w_mk"],
@@ -8250,27 +9476,55 @@ def thermal_glove_report():
 
     t_burn_k = 328.15                 # ~55 C Stoll second-degree threshold
     t_pain_k = 317.15                 # ~44 C pain threshold
-    dt_burn = t_burn_k - PHYS["T_amb_K"]
 
-    # RATING 1 -- TPP-style: standard 2 cal/cm^2-s combined-heat exposure
+    # RATING 1 -- TPP-style: standard 2 cal/cm^2-s combined exposure. NFPA's
+    # exposure is roughly half radiant and half convective; the aluminized
+    # shell can reflect the radiant half but not the convective half.
     q_tpp = 2.0 * 41868.0                                    # W/m^2
-    q_to_liner = q_tpp * PHYS["gauntlet_emissivity"] * 0.5   # shell absorbs/reflects
-    t_tpp_s = c_areal * dt_burn / q_to_liner
+    absorbed_frac_tpp = 0.5 + 0.5 * PHYS["gauntlet_emissivity"]
+    q_to_liner = q_tpp * absorbed_frac_tpp
+    t_tpp_s = fabric_transient_burn_time_s(
+        plies, q_to_liner, t_burn_k, PHYS["T_amb_K"], mode="heat_flux")
     tpp_cal_cm2 = 2.0 * t_tpp_s
 
-    # RATING 2 -- contact conduction vs the 400 K radiator fin pack
+    # RATING 2 -- ASTM-F1060-style fixed-temperature contact conduction vs
+    # the 400 K radiator fin pack.
     q_contact = (PHYS["radiator_temp_k"] - PHYS["T_amb_K"]) / r_m2kw
-    t_contact_s = c_areal * dt_burn / q_contact
-    t_pain_s = c_areal * (t_pain_k - PHYS["T_amb_K"]) / q_contact
+    t_contact_s = fabric_transient_burn_time_s(
+        plies, 0.0, t_burn_k, PHYS["T_amb_K"], mode="fixed_outer",
+        fixed_outer_k=PHYS["radiator_temp_k"])
+    t_pain_s = fabric_transient_burn_time_s(
+        plies, 0.0, t_pain_k, PHYS["T_amb_K"], mode="fixed_outer",
+        fixed_outer_k=PHYS["radiator_temp_k"])
 
     # RATING 3 -- the blade's real radiant flux at the hand's standoff
     p_rad, _ = blade_power_budget(DIMS["blade_len_m"], DIMS["blade_d_mm"] * MM,
-                                  PHYS["plasma_temp_K"], PHYS["emissivity"])
-    standoff_m = 0.10             # glove surface -> nearest blade edge (real geometry)
+                                  PHYS["plasma_temp_K"], PHYS["blade_emissivity_upper"])
+    # Geometry-derived nearest approach, shared with the system-level audit.
+    rho_hand, axial_hand = blade_hand_standoff_components_m(DIMS["blade_d_mm"], t_total_mm)
+    standoff_m = math.hypot(rho_hand, axial_hand)
     flux_hand = blade_radiant_flux_w_m2(p_rad, DIMS["blade_len_m"],
-                                        standoff_m, PHYS["sheath_forward_frac"])
-    t_blade_burn_s = c_areal * dt_burn / max(
-        flux_hand * PHYS["gauntlet_emissivity"] * 0.5, 1.0)
+                                        rho_hand, PHYS["sheath_forward_frac"],
+                                        axial_offset_m=axial_hand)
+    # Power-consistent comparison: the toy plasma-arc scaling point dissipates
+    # much less power than a blackbody blade surface at the same temperature.
+    # Keep both so the conservative exposure is not mistaken for a consistent
+    # operating point.
+    opt_arc = optimize_saber()
+    flux_arc_consistent = blade_radiant_flux_w_m2(
+        opt_arc["p_arc_w"], DIMS["blade_len_m"], rho_hand, PHYS["sheath_forward_frac"],
+        axial_offset_m=axial_hand)
+    blade_detail = fabric_transient_burn_time_s(
+        plies, flux_hand * PHYS["gauntlet_emissivity"], t_burn_k,
+        PHYS["T_amb_K"], mode="heat_flux", max_seconds=5.0,
+        outer_failure_k=PHYS["glove_outer_degrade_k"], return_detail=True)
+    t_blade_skin_burn_s = blade_detail["t_inner_burn_s"]
+    t_blade_outer_degrade_s = (blade_detail["t_outer_failure_s"]
+                               if blade_detail["t_outer_failure_s"] is not None
+                               else float("inf"))
+    # Protection ends at whichever happens first: skin-side burn injury or
+    # loss of the outer aluminized/PBI face that the low absorptivity assumes.
+    t_blade_burn_s = min(t_blade_skin_burn_s, t_blade_outer_degrade_s)
 
     # steady hand-side temperature over the grip (series R to ambient air)
     hyb = hilt_hybrid_stack_report()
@@ -8284,14 +9538,42 @@ def thermal_glove_report():
         r_m2kw=r_m2kw, c_areal_j_m2k=c_areal, k_eff_w_mk=k_eff,
         area_m2=area_m2, mass_kg=mass_kg,
         tpp_cal_cm2=tpp_cal_cm2, t_tpp_s=t_tpp_s,
+        tpp_absorbed_fraction=absorbed_frac_tpp,
         t_contact_burn_s=t_contact_s, t_contact_pain_s=t_pain_s,
-        flux_hand_w_m2=flux_hand, t_blade_burn_s=t_blade_burn_s,
+        q_contact_steady_w_m2=q_contact,
+        transient_model="1-D finite-volume multilayer diffusion, adiabatic skin-side approximation",
+        flux_hand_w_m2=flux_hand,
+        flux_hand_is_blackbody_upper_envelope=True,
+        flux_hand_not_arc_power_consistent=True,
+        flux_arc_power_consistent_w_m2=flux_arc_consistent,
+        blackbody_to_arc_flux_ratio=(flux_hand / flux_arc_consistent
+                                     if flux_arc_consistent > 0 else float("inf")),
+        t_blade_burn_s=t_blade_burn_s,
+        t_blade_skin_burn_s=t_blade_skin_burn_s,
+        t_blade_outer_degrade_s=t_blade_outer_degrade_s,
+        blade_outer_temp_at_skin_burn_k=blade_detail["outer_temp_k"],
+        blade_skin_burn_physically_reachable=(t_blade_skin_burn_s < t_blade_outer_degrade_s),
+        blade_outer_temp_is_extrapolated=True,
         hand_temp_k=hand_temp_k, hand_temp_c=hand_temp_k - 273.15,
         standoff_m=standoff_m,
-        note=("seconds-class protection against the blade's full radiant "
-              "flux (physics, not fabric limits) -- its real duties are "
-              "incidental radiant exposure, the 400 K fin pack, and comfort"),
+        note=("only sub-second protection against a conservative blackbody upper-envelope "
+              "blade flux at closest grip geometry (not the lower power-consistent arc flux) -- "
+              "its real duties are incidental flashes at greater distance, the 400 K fin pack, "
+              "and comfort"),
     )
+
+
+_GLOVE_CACHE = None
+
+
+def thermal_glove_report():
+    """Cached fabric-glove report. The finite-volume transient is fixed for
+    the immutable PHYS/DIMS design point, so do not rerun hundreds of
+    thousands of explicit steps for every overlay, audit and test."""
+    global _GLOVE_CACHE
+    if _GLOVE_CACHE is None:
+        _GLOVE_CACHE = _compute_thermal_glove_report()
+    return dict(_GLOVE_CACHE)
 
 
 def gauntlet_thermal_report():
@@ -8307,19 +9589,31 @@ def gauntlet_thermal_report():
     gauntlet_t = PHYS["gauntlet_thickness_mm"] * MM
     k_gauntlet = PHYS["gauntlet_k_w_mk"]
     r_gauntlet = gauntlet_t / (k_gauntlet * gauntlet_area)
-    feas = full_feasibility_report()
-    r_graphene = (DIMS["graphene_layer_t_mm"] * MM) / (PHYS["k_graphene_w_mk"] * gauntlet_area)
-    r_aerogel = (DIMS["aerogel_t_mm"] * MM) / (PHYS["k_polyimide_aerogel_w_mk"] * gauntlet_area)
-    r_with_gauntlet = r_graphene + r_aerogel + r_gauntlet
-    dT_with_gauntlet = PHYS["laser_power_sustain_w"] * r_with_gauntlet
+    # The hilt laser heat is generated in the emitter head; it is not a heat
+    # source flowing inward through the glove. The old series-resistance dT
+    # therefore described a nonexistent geometry and is not reported as a
+    # gauntlet benefit. The credible hand temperature comes from the fabric
+    # glove + hilt grip thermal model below.
     peltier_w = PHYS["gauntlet_active_cooling_w"]
-    net_heat_w = max(0.0, PHYS["laser_power_sustain_w"] - peltier_w)
-    dT_after_peltier = net_heat_w * r_gauntlet
+    optional_peltier_w = PHYS.get("gauntlet_active_cooling_optional_w", 0.0)
+    peltier_cop = 1.5       # optimistic small-dT thermoelectric COP
+    peltier_input_w = (optional_peltier_w / peltier_cop
+                       if optional_peltier_w > 0 else 0.0)
+    peltier_hot_side_w = optional_peltier_w + peltier_input_w
+    # Natural convection + radiation from the glove-sized outer surface at a
+    # already-warm 320 K. A thin fabric glove has nowhere to dump the TEC hot
+    # side; this is why the old unconstrained 'cool hand' result was an artifact.
+    peltier_rejection_capacity_w = radiator_dissipation_w(
+        gauntlet_area, 320.0, PHYS["T_amb_K"], 0.85, 10.0)
+    peltier_rejection_ok = peltier_rejection_capacity_w >= peltier_hot_side_w
     hand_temp_k = g["hand_temp_k"]
-    rad_heat_w = PHYS["emissivity"] * 5.67e-8 * gauntlet_area * (PHYS["chem_chamber_temp_k"]**4 - PHYS["T_amb_K"]**4)
+    # Conservative upper bound: closest-approach blade flux over half the
+    # glove's cylindrical area (a crude projected-area factor). This replaces
+    # the old geometry-free blackbody calculation, which implicitly put the
+    # 3800 K combustor outside the glove with a 100% view factor.
+    rad_heat_w = g["flux_hand_w_m2"] * gauntlet_area * 0.5
     rad_blocked_w = rad_heat_w * (1.0 - PHYS["gauntlet_emissivity"])
-    dT_original = feas["dT_stack_k"]
-    improvement = dT_original / max(0.1, dT_after_peltier)
+    rad_absorbed_w = rad_heat_w * PHYS["gauntlet_emissivity"]
     return dict(
         gauntlet_thickness_mm=gauntlet_t * 1000.0,
         thickness_mm=gauntlet_t * 1000.0,
@@ -8327,19 +9621,26 @@ def gauntlet_thermal_report():
         k_w_mk=k_gauntlet,
         gauntlet_area_m2=gauntlet_area,
         r_gauntlet_k_per_w=r_gauntlet,
-        r_total_with_gauntlet=r_with_gauntlet,
-        dT_without_peltier_k=dT_with_gauntlet,
         peltier_cooling_w=peltier_w,
         peltier_w=peltier_w,
-        dT_after_peltier_k=dT_after_peltier,
+        optional_peltier_cooling_w=optional_peltier_w,
+        peltier_cop=peltier_cop,
+        peltier_electrical_input_w=peltier_input_w,
+        peltier_hot_side_w=peltier_hot_side_w,
+        peltier_rejection_capacity_w=peltier_rejection_capacity_w,
+        peltier_rejection_ok=peltier_rejection_ok,
+        active_cooling_status=("DISABLED -- optional 50 W TEC cannot reject its hot-side "
+                               "heat through a glove-sized passive surface"),
         hand_temp_k=hand_temp_k,
         hand_temp_c=hand_temp_k - 273.15,
         hand_feels_cool=(hand_temp_k <= PHYS["T_amb_K"] + 4.0),
         rad_heat_incident_w=rad_heat_w,
+        rad_heat_incident_upper_w=rad_heat_w,
         rad_blocked_w=rad_blocked_w,
+        rad_absorbed_w=rad_absorbed_w,
         rad_blockade_pct=100.0 * rad_blocked_w / max(1.0, rad_heat_w),
-        dT_original_k=dT_original,
-        improvement_factor=improvement,
+        radiation_note=("high reflectance does not imply safety: the small absorbed fraction "
+                        "of the closest-approach blade flux still destroys the outer face in ms"),
         is_thin=(gauntlet_t * 1000.0 < 5.0),
         glove=g,
         description="4-ply fabric thermal glove (NFPA-1971-style layup): aluminized PBI/aramid shell + aerogel-felt batt + PTFE moisture barrier + Nomex knit liner",
@@ -8347,21 +9648,19 @@ def gauntlet_thermal_report():
 
 
 def micro_fusion_reactor_report():
-    """The minuscule p-B11 fusion reactor in the hilt base. It is small
-    enough to fight with (150g, 8cm^3) and POWERS THE BINDING EFFECT:
-    the chemical photon engine creates light (combustion -> blackbody ->
-    cavity), while the fusion reactor provides the electric power for
-    the EIT control field (which holds the photon column at v_g=0),
-    the photonic-crystal active tuning, and the active cooling.
+    """The OPTIONAL, assumed minuscule p-B11 fusion reactor in the hilt
+    base (180 g, 12 cm^3 at the current spec). It is a supplemental-power
+    what-if, not a buildable component: handheld net-energy p-B11 has
+    never been demonstrated. In this what-if it could power auxiliary hotel
+    loads (EIT control, PhC tuning or active cooling). It is not in the
+    non-fictional baseline, is not required for dock-powered regeneration,
+    and the chemical engine still creates the light.
 
-    Aneutronic p-B11 means no neutron radiation -- the waste is helium
-    (alpha particles), carried away by the heat pipes to the radiator.
-
-    The reactor uses inertial electrostatic confinement (IEC) -- the same
-    physics as the blaster pistol's DPF, but miniaturized and run CW
-    rather than pulsed. The 500W thermal output is modest by fusion
-    standards but enormous for a handheld device: it triples the hilt's
-    total power budget."""
+    Aneutronic p-B11 means essentially no neutron production -- the
+    charged-particle waste is helium (alpha particles), carried to the
+    heat pipes and radiator. The power/mass bookkeeping below is real
+    reaction energetics; the existence of this miniaturised reactor is
+    explicitly tagged ASSUMED."""
     p_thermal = PHYS["fusion_reactor_power_w"]
     eta = PHYS["fusion_reactor_eta"]
     p_electric = p_thermal * eta
@@ -8369,27 +9668,27 @@ def micro_fusion_reactor_report():
     # fuel consumption: each reaction = 8.7 MeV = 1.39e-12 J
     e_per_reaction = PHYS["pb11_energy_mev"] * 1e6 * ECHARGE
     reactions_per_s = p_thermal / e_per_reaction
-    # mass per reaction: 1 proton + 1 boron-11 = 12 u = 1.99e-26 kg
-    mass_per_reaction = 12.0 * 1.66053907e-27
+    # mass per reaction: 1 proton + 1 boron-11 nucleus = 12.01713 u
+    mass_per_reaction = 12.01713 * 1.66053907e-27
     fuel_kg_s = reactions_per_s * mass_per_reaction
-    fuel_ug_s = fuel_kg_s * 1e6
+    fuel_ug_s = fuel_kg_s * 1e9
     # runtime on 1g fuel
     fuel_load_kg = 0.001  # 1g
     runtime_s = fuel_load_kg / fuel_kg_s if fuel_kg_s > 0 else float("inf")
-    # total hilt power with fusion assist
+    # Compare against the chemical optical chain only descriptively; thermal
+    # reactor watts and coherent optical watts are different quantities and
+    # must not be added into a fake "total power".
     feas = full_feasibility_report()
     p_chem = feas["p_chem_w"]
-    p_total = p_chem + p_electric
-    p_total_thermal = p_chem + p_thermal
-    # the fusion reactor's waste heat adds to the engine bay's thermal load
-    # but it is carried to the radiator by the heat pipes. The radiator
-    # already cannot handle the chemical waste alone (42.8 kW vs 46 W
-    # capacity) -- the thermal buffer absorbs the difference. The fusion
-    # addition (1.2 kW) is 2.8% of the chemical waste -- marginal but honest.
+    # If the assumed reactor were present, its waste heat would add to the
+    # thermal load. The radiator already cannot handle the chemical waste
+    # alone, so this is a liability as much as a power source; it is another
+    # reason the reactor is not part of the baseline.
     total_waste_w = feas["waste_heat_w"] + p_waste
     fusion_waste_fraction = p_waste / total_waste_w if total_waste_w > 0 else 0.0
     # size check: does it fit in the pommel?
-    pommel_vol_cm3 = math.pi * (DIMS["pommel_od_mm"] / 2.0)**2 * DIMS["pommel_len_mm"]
+    pommel_vol_cm3 = (math.pi * (DIMS["pommel_od_mm"] / 2.0) ** 2
+                      * DIMS["pommel_len_mm"]) / 1000.0   # mm^3 -> cm^3
     reactor_vol_cm3 = PHYS["fusion_reactor_volume_cm3"]
     fits_in_pommel = reactor_vol_cm3 < pommel_vol_cm3 * 0.4  # 40% of pommel
     # mass check: is it fightable?
@@ -8410,8 +9709,7 @@ def micro_fusion_reactor_report():
         runtime_s=runtime_s,
         runtime_min=runtime_s / 60.0,
         p_chem_w=p_chem,
-        p_total_electric_w=p_total,
-        p_total_thermal_w=p_total_thermal,
+        auxiliary_electric_w=p_electric,
         total_waste_w=total_waste_w,
         fusion_waste_fraction=fusion_waste_fraction,
         radiator_capacity_w=feas["radiator_capacity_w"],
@@ -8423,9 +9721,12 @@ def micro_fusion_reactor_report():
         is_fightable=is_fightable,
         is_aneutronic=is_aneutronic,
         neutron_fraction=neutron_fraction,
+        net_energy_demonstrated=False,
+        technology_status="ASSUMED -- handheld net-energy p-B11 has never been demonstrated",
         waste_product="helium (alpha particles) -- carried to radiator, no neutron activation",
-        power_multiplier=p_total / p_chem if p_chem > 0 else float("inf"),
-        description="minuscule p-B11 IEC fusion reactor, 150g, 8cm^3, aneutronic, waste-carried",
+        power_accounting_note="fusion electric watts are auxiliary-only; they are not added to chemical optical watts",
+        description=(f"assumed minuscule p-B11 IEC fusion reactor, "
+                     f"{mass_kg * 1000.0:.0f} g, {reactor_vol_cm3:.0f} cm^3, aneutronic"),
     )
 
 
@@ -8448,15 +9749,13 @@ def _evaluate_binding_point(p):
         return None
 
     n_spill = containment_density_ceiling_m3(barrier, mu, PHYS["n_target_m3"])
-    n_cap = p["dopant_m3"] * PHYS["eit_write_efficiency"]
+    n_cap = p["dopant_m3"] * PHYS["eit_max_spin_excitation_frac"]
     n_held = min(n_spill, n_cap)
-    if not (1e20 <= n_held <= 1e25):     # the project's own 'solid light' band
+    if not (1e20 <= n_held <= 1e25):     # the project's target-density band (density is not solidity)
         return None
 
     pressure = photon_gas_pressure_pa(n_held, wl)
-    solid = solid_pct(pressure)
-    if solid < PHYS["target_solid_pct"]:
-        return None
+    solid = solid_pct(pressure)  # reference only; not used as a feasibility gate
 
     # --- the hold: how stationary, and how much does it store ---------------
     store_len = p["store_len_um"] * UM
@@ -8479,13 +9778,18 @@ def _evaluate_binding_point(p):
 
 def _class_spec(wall_mm=1.25, engine=True, pack_wh=10.0, buffer_kg=0.0,
                 cartridges=2, fusion=False, cone=False, glove=False,
-                bay_stack=None, scale=1.0):
-    return dict(wall_mm=wall_mm, scale=scale,
+                bay_stack=None, scale=1.0, hfc_t_mm=None, bay_od_mm=None):
+    spec = dict(wall_mm=wall_mm, scale=scale,
                 grip_stack=list(HILT_HYBRID_SPEC["grip_stack"]),
                 bay_stack=list(bay_stack if bay_stack is not None
                                else HILT_BAY_STACK_LEAN),
                 engine=engine, fusion=fusion, cone=cone, glove=glove,
                 cartridges=cartridges, buffer_kg=buffer_kg, pack_wh=pack_wh)
+    if hfc_t_mm is not None:
+        spec["hfc_t_mm"] = hfc_t_mm
+    if bay_od_mm is not None:
+        spec["bay_od_mm"] = bay_od_mm
+    return spec
 
 
 def _cone_ray_stats(n_rays=40000, seed=7):
@@ -8501,7 +9805,7 @@ def _cone_ray_stats(n_rays=40000, seed=7):
     gap = DIMS["cone_gap_mm"] * MM
     blade_r = DIMS["blade_d_mm"] * MM / 2.0
     z_base, z_tip = -gap, -gap - cone_len
-    m = (r_tip - r_base) / cone_len                 # dr/dz < 0 (narrows fwd)
+    m = (r_tip - r_base) / (z_tip - z_base)          # true dr/dz slope in signed z coordinates
     eps = PHYS["cone_liner_eps"]                    # absorptivity per bounce
 
     rng = np.random.default_rng(seed)
@@ -8651,46 +9955,52 @@ HILT_MIN_SPEC = dict(wall_mm=1.25, engine=False, pack_wh=10.0, buffer_kg=0.0,
 # =============================================================================
 # THE 13-CLASS WEIGHT LADDER -- 0.2 lb increments from 0.4 lb; 3.0 lb is the
 # CEILING, not the goal. Every class re-priced and re-verified live through
-# hilt_mass_budget / hilt_class_eval. Classes 1-5 are MINIATURIZED engine
-# builds (scale < 1: the full chemical engine shrunk by the scale laws --
-# volumes ~s^3, areas ~s^2, insulation/wall gauges floored at their physical
-# minima); classes 6-13 are full-scale. Solved by hilt_hybrid_sim.py --ladder.
+# hilt_mass_budget / hilt_class_eval / hilt_packaging_report. Classes 2-5
+# are MINIATURIZED engineering-model builds (scale < 1: reacting volumes
+# scale ~s^3, thermal/emission areas ~s^2, insulation/wall gauges floored
+# at their physical minima). Class 1 is honestly infeasible: even the
+# sustain-only floor exceeds its cap and a meaningful thermal buffer cannot
+# fit. Classes 6-13 are full-scale. Solved by hilt_hybrid_sim.py --ladder.
 # =============================================================================
 
 HILT_CLASSES = [
     dict(cls=1,  style="Wisp",       cap_lb=0.4,
-         spec=_class_spec(pack_wh=5.0, buffer_kg=0.02, scale=0.42)),
+         spec=None,
+         geom_spec=_class_spec(pack_wh=5.0, buffer_kg=0.02, scale=0.42)),
     dict(cls=2,  style="Stiletto",   cap_lb=0.6,
-         spec=_class_spec(pack_wh=5.0, buffer_kg=0.03, scale=0.60)),
+         spec=_class_spec(pack_wh=5.0, buffer_kg=0.025, scale=0.60,
+                          hfc_t_mm=4.0, bay_od_mm=44.0)),
     dict(cls=3,  style="Foil",       cap_lb=0.8,
-         spec=_class_spec(pack_wh=9.4, buffer_kg=0.08, scale=0.60,
-                          cone=True, glove=True)),
+         spec=_class_spec(pack_wh=9.4, buffer_kg=0.025, scale=0.60,
+                          cone=True, glove=True, hfc_t_mm=4.0,
+                          bay_od_mm=44.0)),
     dict(cls=4,  style="Shoto",      cap_lb=1.0,
-         spec=_class_spec(pack_wh=30.0, buffer_kg=0.08, scale=0.60,
-                          cone=True, glove=True)),
+         spec=_class_spec(pack_wh=15.0, buffer_kg=0.025, scale=0.60,
+                          cone=True, glove=True, hfc_t_mm=4.0,
+                          bay_od_mm=44.0)),
     dict(cls=5,  style="Rapier",     cap_lb=1.2,
          spec=_class_spec(pack_wh=5.0, buffer_kg=0.05, cartridges=1,
-                          scale=0.94)),
+                          scale=0.94, hfc_t_mm=4.0)),
     dict(cls=6,  style="Gladius",    cap_lb=1.4,
          spec=_class_spec(pack_wh=8.8, buffer_kg=0.05, cartridges=1,
-                          glove=True)),
+                          glove=True, hfc_t_mm=4.0)),
     dict(cls=7,  style="Katana",     cap_lb=1.6,
-         spec=_class_spec(pack_wh=10.0, buffer_kg=0.15)),
+         spec=_class_spec(pack_wh=10.0, buffer_kg=0.125, hfc_t_mm=5.0)),
     dict(cls=8,  style="Sabre",      cap_lb=1.8,
-         spec=_class_spec(pack_wh=10.0, buffer_kg=0.25, cartridges=1)),
+         spec=_class_spec(pack_wh=10.0, buffer_kg=0.20, cartridges=1)),
     dict(cls=9,  style="Broadsword", cap_lb=2.0,
-         spec=_class_spec(pack_wh=8.0, buffer_kg=0.35, cartridges=1)),
+         spec=_class_spec(pack_wh=8.0, buffer_kg=0.30, cartridges=1)),
     dict(cls=10, style="Baton",      cap_lb=2.2,
-         spec=_class_spec(pack_wh=10.0, buffer_kg=0.35,
+         spec=_class_spec(pack_wh=10.0, buffer_kg=0.30,
                           cone=True, glove=True)),
     dict(cls=11, style="Claymore",   cap_lb=2.4,
-         spec=_class_spec(pack_wh=10.0, buffer_kg=0.49, cartridges=1,
+         spec=_class_spec(pack_wh=10.0, buffer_kg=0.30, cartridges=1,
                           glove=True)),
     dict(cls=12, style="Sentinel",   cap_lb=2.6,
-         spec=_class_spec(pack_wh=19.8, buffer_kg=0.50,
+         spec=_class_spec(pack_wh=19.8, buffer_kg=0.30,
                           cone=True, glove=True)),
     dict(cls=13, style="Colossus",   cap_lb=2.8,
-         spec=_class_spec(pack_wh=10.0, buffer_kg=0.50, cartridges=1,
+         spec=_class_spec(pack_wh=10.0, buffer_kg=0.30, cartridges=1,
                           fusion=True, glove=True)),
 ]
 
@@ -8716,7 +10026,7 @@ OPT_BOUNDS = {
 }
 
 
-def heat_cone_report():
+def _compute_heat_cone_report():
     """The coned heat-director on the emitter end -- the 'top of the hilt is
     coned to direct most of the heat upward or forward' requirement.
 
@@ -8778,40 +10088,57 @@ def heat_cone_report():
     )
 
 
+_HEAT_CONE_CACHE = None
+
+
+def heat_cone_report():
+    """Cached public wrapper for the deterministic cone Monte-Carlo/thermal
+    report. DIMS/PHYS are design constants in this program; caching avoids
+    paying the same 40k-ray solve in every hilt class and report."""
+    global _HEAT_CONE_CACHE
+    if _HEAT_CONE_CACHE is None:
+        _HEAT_CONE_CACHE = _compute_heat_cone_report()
+    return dict(_HEAT_CONE_CACHE)
+
+
 def fuel_regeneration_report():
     """Closed-loop regenerative reactant system -- the answer to 'the fuel
     source must allow long-term use with near-zero refuelling'.
 
     The chemical photon engine burns an aluminium-powder/oxidiser charge
-    (2 Al + 1.5 O2 -> Al2O3, ~31 MJ/kg) to drive the 3800 K blackbody
-    emitter. In a THROWAWAY cartridge model that is ~13 s of fuel and
-    done. This model closes the loop instead:
+    (2 Al + 1.5 O2 -> Al2O3, ~31 MJ/kg Al = ~16.4 MJ/kg stoichiometric
+    reactant mix) to drive the 3800 K blackbody emitter. In a THROWAWAY
+    cartridge model that is only ~7 s of full-power reactant at the live
+    fuel flow, and the burn is actually thermal-buffer limited to ~2 s.
+    This model closes the loop instead:
 
       1. the combustion products are CAPTURED in the cartridge (they
          must be anyway -- you cannot vent alumina ash into the hilt);
-      2. between uses, the p-B11 reactor's electric output drives a
-         solid-oxide electrolysis cell (SOEC) that reduces the ash back
-         to Al + O2 -- the same 31 MJ/kg the burn released, plus honest
-         cell losses (~45 MJ/kg real vs the ~47.5 MJ/kg industrial
-         Hall-Heroult benchmark per kg of metal, used here per kg of
-         reactant mix);
+      2. between uses, the sealed cartridges are inserted into an external
+         regeneration dock. A molten-salt/Hall-Heroult-class electrolyser
+         reduces the ash back to Al + O2. Industrial aluminium electrolysis
+         is ~47.5 MJ per kg of aluminium; because aluminium is 52.9 wt% of
+         the stoichiometric reactant mix, that is ~25 MJ per kg of mix;
+      2b. the electrolyser is deliberately NOT inside the hilt -- a molten-
+         salt cell is a dock appliance, not a safe 15 g handheld part;
       3. the reactant therefore CYCLES -- it is a working mass, not a
          consumable. Refuelling reduces to topping up the small
          capture/leakage loss per cycle.
 
-    The energy for regeneration comes from the fusion reactor, whose own
-    fuel (p-B11) is consumed at ~2.9e-5 ug/s -- ~1 g of fuel lasts ~1.1
-    YEARS of continuous full-power operation. Honest bottom line: the
-    saber never needs a reactant refill in its service life; the real
-    consumables are component WEAR (see service_lifetime_report)."""
+    The baseline regeneration energy comes from a wall/bench dock, not the
+    impossible handheld p-B11 reactor. This is important honesty: the closed
+    reactant loop is plausible only because the saber is recharged/docked
+    between uses. The optional fusion what-if is still computed for comparison,
+    but no longer supplies the baseline. The real consumables are component
+    WEAR and dock electricity (see service_lifetime_report)."""
     rpt = full_feasibility_report()
-    fus = micro_fusion_reactor_report()
+    fus = micro_fusion_reactor_report()       # optional comparison only
     fuel_flow = rpt["fuel_flow_kg_s"]
     burn_s = rpt["engine_runtime_s"]
     reactant_g = DIMS["cartridges"] * DIMS["cartridge_mass_g"]
     spent_g = fuel_flow * burn_s * 1000.0                # reactant per burn
-    regen_e_j_kg = 45.0e6                                # SOEC incl. losses
-    p_regen_w = fus["p_electric_w"]                      # 900 W continuous
+    regen_e_j_kg = 25.0e6                                # industrial Al electrolysis scaled to kg of reactant mix
+    p_regen_w = PHYS["regen_dock_power_w"]               # external dock baseline
     regen_g_s = p_regen_w / regen_e_j_kg * 1000.0        # g/s regenerated
     regen_s_burn = spent_g / regen_g_s                   # time to replace a burn
     regen_s_full = reactant_g / regen_g_s                # time to refill all ash
@@ -8819,8 +10146,21 @@ def fuel_regeneration_report():
     cycles_to_topup = 1.0 / cycle_loss
     ignitions_per_day = (86400.0 / regen_s_burn
                          if regen_s_burn > 0 else float("inf"))
-    # fusion fuel spent regenerating one burn's ash: negligible either way
-    fus_fuel_g_per_burn = fus["fuel_kg_s"] * regen_s_burn * 1e3   # kg -> g
+    # Baseline uses dock power, so no fusion fuel is consumed. Keep the
+    # optional what-if comparison explicit rather than silently depending on it.
+    fus_fuel_g_per_burn = 0.0
+    fus_fuel_g_per_burn_if_used = fus["fuel_kg_s"] * regen_s_burn * 1e3   # kg -> g
+    cart_vol_cm3 = (math.pi * (DIMS["cartridge_d_mm"] / 2.0) ** 2
+                    * DIMS["cartridge_len_mm"] / 1000.0)
+    charge_density_g_cm3 = DIMS["cartridge_mass_g"] / cart_vol_cm3
+    # Minimum volume at the ideal component densities: 6.35 g Al plus
+    # 5.65 g liquid-density O2 per 12 g stoichiometric charge. The enlarged
+    # 17 mm cartridge leaves some, but not much, volume for tank wall and
+    # insulation. Cryogenic oxygen handling is therefore still a FRONTIER
+    # packaging problem even though the rack volume now closes numerically.
+    min_reactant_vol_cm3 = (0.529 * DIMS["cartridge_mass_g"] / 2.70
+                            + 0.471 * DIMS["cartridge_mass_g"] / 1.14)
+    oxidizer_volume_margin = cart_vol_cm3 / min_reactant_vol_cm3
     return dict(
         fuel_flow_kg_s=fuel_flow, burn_s=burn_s,
         reactant_g=reactant_g, spent_g_per_burn=spent_g,
@@ -8830,10 +10170,19 @@ def fuel_regeneration_report():
         cycle_loss=cycle_loss, cycles_to_topup=cycles_to_topup,
         ignitions_per_day=ignitions_per_day,
         fus_fuel_g_per_burn=fus_fuel_g_per_burn,
+        fus_fuel_g_per_burn_if_used=fus_fuel_g_per_burn_if_used,
         fus_runtime_yr=fus["runtime_s"] / 3.156e7,
-        refuel_note=("reactant cycles in a closed loop: top-up only the "
+        regeneration_source="external dock (baseline); ASSUMED fusion only as a what-if",
+        cartridge_volume_cm3=cart_vol_cm3,
+        charge_density_g_cm3=charge_density_g_cm3,
+        min_reactant_volume_cm3=min_reactant_vol_cm3,
+        oxidizer_volume_margin=oxidizer_volume_margin,
+        oxidizer_packaging_status=("FRONTIER -- dense liquid-O2-class oxidizer storage is volume-"
+                                   "possible but cryogenic/pressure handling in a hilt is not solved"),
+        refuel_note=("reactant cycles in a dock-powered closed loop: top-up only the "
                      "~0.1%% capture loss every ~%d ignitions -- effectively "
-                     "no refuelling for the saber's service life"
+                     "no reactant refuelling for the saber's service life, but dock "
+                     "electricity is required"
                      % cycles_to_topup),
     )
 
@@ -8841,10 +10190,10 @@ def fuel_regeneration_report():
 def service_lifetime_report():
     """With the fuel loop closed, the consumable is component WEAR, not
     fuel. Each wear-relevant part gets a rated budget and a per-ignition
-    wear rate (per 2.7 s burn); the minimum cycles-to-budget is the
-    service interval -- how long before a part needs replacement."""
+    wear rate at the live burn time; the minimum cycles-to-budget is the
+    service interval -- how long before a part needs replacement. The
+    optional microfusion brick is excluded because it is not baseline hardware."""
     rpt = full_feasibility_report()
-    regen = fuel_regeneration_report()
     burn = rpt["engine_runtime_s"]
     pulses_per_burn = rpt["rep_rate_hz"] * burn
 
@@ -8864,13 +10213,10 @@ def service_lifetime_report():
              note="thermoelectric modules rated ~200k cycles"),
         dict(part="MEMS shutter", mech="actuations",
              per_ign=pulses_per_burn, budget=1000000000.0, units="actuations",
-             note="~115 dumps per burn; MEMS rated 1e9"),
+             note=f"~{pulses_per_burn:.0f} dumps per burn; MEMS rated 1e9"),
         dict(part="CW laser diode (AlGaAs)", mech="powered hours at spec",
              per_ign=burn / 3600.0, budget=10000.0, units="h",
              note="telecom-grade diode, ~10k h MTBF -- not limiting"),
-        dict(part="p-B11 IEC grid", mech="sputter erosion, powered hours",
-             per_ign=regen["regen_s_burn"] / 3600.0, budget=10000.0, units="h",
-             note="grid life ~10k h at 2 kW -- mostly regeneration duty"),
         dict(part="aerogel insulation stacks", mech="thermal aging",
              per_ign=burn / 3600.0, budget=30000.0, units="h",
              note="aerogels age over years of hot service -- not limiting"),
@@ -9016,6 +10362,595 @@ def glove_fabrication_report():
     )
 
 
+def hilt_fabrication_report():
+    """Fabrication-level build data for every hilt component -- the same
+    level of detail as glove_fabrication_report, extended to the whole hilt.
+
+    Scope is deliberately split by evidence status:
+      * BUILDABLE parts get real material specs, dimensions, tolerances and
+        assembly procedure (shells, insulation, optics bench, energy bank,
+        heat rejection, cone, cartridges rack, controls).
+      * FRONTIER / ASSUMED / WALL subsystems get interface specs and an
+        explicit note that no validated build procedure exists -- a model
+        that labels itself honest cannot print fabrication steps for a
+        combustor burning dense fuel + cryogenic oxidizer, a handheld net-
+        energy p-B11 reactor, or an open-air megawatt arc, because none
+        exist. The boundary is the report's job, not a gap in it.
+    """
+    D, P = DIMS, PHYS
+    mb = hilt_mass_budget()
+    pk = hilt_packaging_report()
+    hyb = hilt_hybrid_stack_report()
+    mass_of = {name: kg for name, kg in mb["parts"]}
+    gst = HILT_HYBRID_SPEC["grip_stack"]
+    bst = HILT_HYBRID_SPEC["bay_stack"]
+
+    # ---- 1. structural shells ------------------------------------------------
+    shell_sections = [
+        ("head shell", D["head_len_mm"], D["head_od_mm"],
+         "emitter head: carries aperture, lens, laser package, PhC chip, heatsink"),
+        ("grip shell", D["grip_len_mm"], D["grip_od_mm"],
+         "structural spine; carries insulation stack + cell array + pads"),
+        ("engine-bay shell", D["engine_bay_len_mm"], D["engine_bay_od_mm"],
+         "hot section: crucible, combustor, buffer, radiator, shutter"),
+        ("pommel shell + cap", D["pommel_len_mm"], D["pommel_od_mm"],
+         "cartridge rack, dock-interface, driver board, cap"),
+    ]
+    shells = []
+    for name, length, od, role in shell_sections:
+        shells.append(dict(
+            name=name, len_mm=length, od_mm=od, wall_mm=D["grip_wall_mm"],
+            role=role,
+            mass_g=mass_of.get(name, 0.0) * 1000.0,
+            spec=("CFRP-PEEK40 braided tube: 60/40 carbon/PEEK thermoplastic "
+                  "braid, +/-45 deg bias layers over a 0/90 structural ply; "
+                  "consolidated on a mandrel, no autoclave required"),
+            fab=["braid over a polished steel mandrel at the listed ID, "
+                 "consolidate at ~380 C under vacuum-bag pressure",
+                 "post-machine OD and cut register grooves for the stack "
+                 "and the mating flanges; leave witness lines for stack seats",
+                 "honing the bore is not required -- stack seats on machined "
+                 "register grooves, not the bore surface",
+                 "proof-load each tube to 2x the bending audit load before "
+                 "accepting it into the build"],
+            tol="OD +/-0.1 mm, concentricity 0.15 mm TIR to the grip axis"))
+
+    # ---- 2. thermal insulation stacks ----------------------------------------
+    def stack_detail(stack, bore_label):
+        out = []
+        for key, t_mm in stack:
+            m = HILT_INS_MATS[key]
+            out.append(dict(
+                name=key, t_mm=t_mm, k=m["k"], rho=m["rho"], t_max=m["t_max"],
+                src=m["src"], bore=bore_label))
+        return out
+    insulation = dict(
+        grip=stack_detail(gst, "grip bore"),
+        bay=stack_detail(bst, "bay bore"),
+        grip_skin_k=hyb["grip_skin_k"],
+        notes=["aerogel plies are die-cut rings/arc segments bonded with "
+               "high-temp silicone film adhesive; each ply is wrapped, not "
+               "butt-joined, so joints are staggered between layers",
+               "the MLI blanket needs its standoff: the printed 2.0 mm band "
+               "carries the measured effective-k including parasitic "
+               "conduction -- compressing it into contact defeats the number",
+               "carbon aerogel goes on the OUTSIDE (IR-opaque outer face); "
+               "never reverse the stack order -- the ordering is the result",
+               "every ply's service temperature is checked in the stack "
+               "report; a ply that would exceed its T_max fails the audit"])
+
+    # ---- 3. engine-bay hot group ----------------------------------------------
+    hot_group = dict(
+        crucible=dict(
+            name="HfC crucible liner", t_mm=D["hfc_crucible_t_mm"],
+            mass_g=mass_of.get("HfC crucible liner", 0.0) * 1000.0,
+            spec=("hafnium carbide hot-face liner; melting margin vs the "
+                  f"{P['chem_chamber_temp_k']:.0f} K chamber is real, but "
+                  "oxidation/creep/thermal-shock life in the flame is NOT "
+                  "demonstrated -- WALL tag stands"),
+            fab=["spec-level only: isostatically pressed + sintered HfC, "
+                 "finish by diamond grinding to the listed wall thickness",
+                 "no hand-fabrication route exists; procure as a machined "
+                 "ceramic liner from a UHTC supplier",
+                 "INTERFACE: seats inside the alumina-foam bay stack on a "
+                 "compliant ceramic-fiber gasket; allow radial growth, "
+                 "never rigid-pin a UHTC liner"],
+            evidence="WALL -- melt margin is real, liner life is not demonstrated"),
+        combustor=dict(
+            name="combustor (Inconel)", d_mm=D["combustor_d_mm"],
+            len_mm=D["combustor_len_mm"],
+            mass_g=mass_of.get("combustor (Inconel)", 0.0) * 1000.0,
+            spec=("Inconel combustion cup that heats the refractory emitter; "
+                  "controlled dense reactant feed + cryogenic oxidizer "
+                  "handling are NOT demonstrated -- FRONTIER tag"),
+            fab=["INTERFACE SPEC ONLY -- no validated build procedure exists",
+                 "the model fixes its envelope (dia x len), its seat in the "
+                 "bay stack, and its feed/valve interfaces; internal design "
+                 "of a controlled non-detonating dense-metal-fuel combustor "
+                 "is an open research problem, not a shop job",
+                 "cryogenic oxidizer storage/feed in a handheld package is "
+                 "explicitly tagged FRONTIER in --lifetime"],
+            evidence="FRONTIER -- feed and oxidizer handling undemonstrated"),
+        cavity_coil=dict(
+            name="cavity coil (silica)", od_mm=D["cavity_coil_od_mm"],
+            turns=D["cavity_turns"], pitch_mm=D["cavity_pitch_mm"],
+            tube_d_mm=D["cavity_tube_d_mm"],
+            mass_g=mass_of.get("cavity coil (silica)", 0.0) * 1000.0,
+            spec=("folded delay-line waveguide: silica capillary coil, "
+                  f"{D['cavity_turns']} turns at {D['cavity_pitch_mm']:.0f} mm pitch "
+                  f"on a {D['cavity_coil_od_mm']:.0f} mm form; coated high-R end mirrors "
+                  "define the effective round-trip"),
+            fab=["wind the capillary on a ceramic mandrel at the listed "
+                 "pitch; the form must survive the bay's service temperature",
+                 "bond with ceramic cement at the turn contact points only -- "
+                 "coating the outside changes the guided-mode boundary",
+                 "verify round-trip loss after winding; the finesse number "
+                 "in --feasibility assumes the mirror survival budget"],
+            evidence="ENGINEERING MODEL -- plausible optics, not a validated part"),
+        shutter=dict(
+            name="shutter + actuator", d_mm=D["shutter_d_mm"],
+            mass_g=mass_of.get("shutter + actuator", 0.0) * 1000.0,
+            spec=("fast photonic shutter for the cavity dump; the MEMS/"
+                  "piezo-actuated grid sets the dump edge"),
+            fab=["mount on the coil's exit register with kinematic seats; "
+                 "the dump edge timing is set in the driver, not the mount",
+                 "verify actuation count rating against the --lifetime wear "
+                 "table entry for the MEMS shutter"],
+            evidence="ENGINEERING MODEL"),
+        confine_rings=dict(
+            name="confinement rings (Cu)", n=D["confine_rings"],
+            gap_mm=D["confine_ring_gap_mm"],
+            mass_g=mass_of.get("confinement rings (Cu)", 0.0) * 1000.0,
+            spec="OFHC copper field rings on the emitter head (EM edge conditioning)",
+            fab=["turn on the lathe to the listed tube dia; shrink-fit on "
+                 "spaced insulator beads at the listed axial gap"],
+            evidence="ENGINEERING MODEL"))
+
+    # ---- 4. optical train ------------------------------------------------------
+    optics = dict(
+        laser=dict(
+            name="laser package (TO-3)", mm=D["laser_pkg_mm"],
+            h_mm=D["laser_pkg_h_mm"], z_mm=D["laser_z_mm"],
+            mass_g=mass_of.get("laser package (TO-3)", 0.0) * 1000.0,
+            spec=(f"{P['wavelength_nm']:.0f} nm diode, {P['laser_power_w']:.0f} W CW max "
+                  f"({P['laser_power_formation_w']:.1f} W form / "
+                  f"{P['laser_power_sustain_w']:.1f} W sustain), "
+                  f"{P['laser_eta_wallplug']*100:.0f}% wall-plug"),
+            fab=["TO-3 can on the listed heatsink collar; drive through the "
+                 "constant-current driver board, never a bench supply directly",
+                 "EYE SAFETY: multi-watt IR in a guided path -- the hilt must "
+                 "be optically closed before the diode is energised; the "
+                 "software arm path (F) exists for this reason",
+                 "verify beam waist at the microcavity register against the "
+                 f"{P['beam_waist_um']:.0f} um spec before installing the chip"],
+            evidence="ENGINEERING MODEL -- real diode, real rating"),
+        lens=dict(
+            name="lens (borosilicate)", d_mm=D["lens_d_mm"],
+            t_mm=D["lens_thick_mm"], z_mm=D["lens_z_mm"],
+            mass_g=mass_of.get("lens (borosilicate)", 0.0) * 1000.0,
+            spec="collimating lens for the diode package",
+            fab=["seat in the head register at the listed z; retain with a "
+                 "circlip, not adhesive -- the head gets hot"],
+            evidence="ENGINEERING MODEL"),
+        aperture=dict(
+            name="aperture (sapphire)", od_mm=D["aperture_od_mm"],
+            z_mm=D["aperture_z_mm"],
+            mass_g=mass_of.get("aperture (sapphire)", 0.0) * 1000.0,
+            spec="sapphire window; blast-shields the optics from the emitter face",
+            fab=["press into the head aperture seat with a compliant "
+                 "metal-graphite gasket; sapphire survives the face "
+                 "temperature, the mount must let it grow"],
+            evidence="ENGINEERING MODEL"),
+        phc=dict(
+            name="PhC + buffer chips", w_mm=D["phc_chip_w_mm"],
+            t_mm=D["phc_chip_t_mm"], z_mm=D["phc_z_mm"],
+            mass_g=mass_of.get("PhC + buffer chips", 0.0) * 1000.0,
+            spec=("W1 line-defect photonic-crystal taper + EIT storage cell; "
+                  "fabricated by foundry e-beam lithography, NOT a shop item"),
+            fab=["procure as a foundry die (SOI or SiN platform); the taper "
+                 "lattice constants are fixed by --buffer output, not tuned "
+                 "in the shop",
+                 "handle by edges only, cleanroom rules; bond to the chip "
+                 "carrier with thermally conductive adhesive and wire-bond "
+                 "the phase shifters",
+                 "fiber-couple to the silica coil input; verify insertion "
+                 "loss against the taper budget in --buffer"],
+            evidence="MODELED -- foundry-fabricable, sub-picometre chirp is frontier"),
+        tec=dict(
+            name="TEC plate + heatsink collar", t_mm=D["tec_t_mm"],
+            w_mm=D["heatsink_w_mm"], h_mm=D["heatsink_h_mm"],
+            mass_g=(mass_of.get("TEC plate", 0.0) + mass_of.get("Al heatsink collar", 0.0)) * 1000.0,
+            spec="single-stage TEC under the laser package for wavelength trim",
+            fab=["sandwich with thin thermal grease; hot side goes to the "
+                 "collar, never to the insulation stack"],
+            evidence="ENGINEERING MODEL"))
+
+    # ---- 5. heat rejection ----------------------------------------------------
+    heat = dict(
+        radiator=dict(
+            name="radiator fins (Al)", n=D["radiator_fins"],
+            len_mm=D["radiator_fin_len_mm"],
+            mass_g=mass_of.get("radiator fins (Al)", 0.0) * 1000.0,
+            spec=(f"{D['radiator_fins']} aluminium fins, {D['radiator_fin_len_mm']:.0f} mm; "
+                  "rejects the modest optical load -- the audit is explicit "
+                  "that it cannot take engine waste heat"),
+            fab=["skived or extruded Al fin pack on the bay OD; bond with "
+                 "conductive epoxy, seat at the bay's coolest register",
+                 "paint/anodize the outer face for emissivity -- the model's "
+                 "rejection number assumes the listed surface treatment"],
+            evidence="ENGINEERING MODEL"),
+        heat_pipes=dict(
+            name="heat pipes", n=D["heat_pipe_count"], d_mm=D["heat_pipe_d_mm"],
+            mass_g=mass_of.get("heat pipes", 0.0) * 1000.0,
+            spec=(f"{D['heat_pipe_count']}x {D['heat_pipe_d_mm']:.0f} mm copper-water heat pipes; "
+                  "carry local hot-spot flux only -- FRONTIER tag vs engine "
+                  "waste heat stands in --feasibility"),
+            fab=["COTS sintered-wick pipes, bent to the bay layout; flatten "
+                 "contact faces and clamp under the spreader",
+                 "each pipe's orientation matters: keep wick return paths "
+                 "horizontal or aided; verify with the pipe's datasheet "
+                 "orientation rating"],
+            evidence="ENGINEERING MODEL (local use) / FRONTIER (engine waste)"),
+        spreader=dict(
+            name="graphene-diamond spreader", t_mm=D["graphene_layer_t_mm"],
+            mass_g=mass_of.get("graphene-diamond spreader", 0.0) * 1000.0,
+            spec="in-plane heat spreader shim between hot group and pipes",
+            fab=["die-cut shim, clamp under the heat-pipe saddle with a "
+                 "controlled-pressure interface; the model's conduction "
+                 "drop assumes full-face contact"],
+            evidence="ENGINEERING MODEL"))
+
+    # ---- 6. energy bank + electrical -------------------------------------------
+    energy = dict(
+        bank=dict(
+            name="energy bank (Li-ion)", wh=P["energy_bank_wh"],
+            d_mm=D["supercap_d_mm"], len_mm=D["supercap_len_mm"],
+            z_mm=D["supercap_z_mm"],
+            mass_g=mass_of.get("energy bank (60 Wh Li-ion)", 0.0) * 1000.0,
+            spec=(f"{P['energy_bank_wh']:.0f} Wh conformal cell array in the grip "
+                  f"bore ({D['supercap_d_mm']:.0f} x {D['supercap_len_mm']:.0f} mm envelope); "
+                  f"{P['pack_wh_per_kg']:.0f} Wh/kg class cells"),
+            fab=["build as a conformal cell array (flat cells following the "
+                 "bore, not a single cylindrical pack); the volume audit in "
+                 "--hilt counts exactly this envelope",
+                 "SAFETY: a proper BMS is mandatory -- over-charge, over-"
+                 "discharge, short and thermal cutoffs; fuse the output; "
+                 "the bay-side of the bank must be isolated by the insulation "
+                 "stack, never by hope",
+                 "spot-weld nickel tabs; verify insulation of every cell's "
+                 "outer wrap; the array must not rattle inside the grip bore",
+                 "verify the bank's peak discharge against the sustain-draw "
+                 "number in --feasibility before closing the grip"],
+            evidence="ENGINEERING MODEL -- standard pack practice, real mass"),
+        pcb=dict(
+            name="driver PCB + button", l_mm=D["electronics_l_mm"],
+            w_mm=D["electronics_w_mm"], t_mm=D["electronics_t_mm"],
+            mass_g=(mass_of.get("driver PCB + button", 0.0)) * 1000.0,
+            spec=("constant-current laser driver, shutter timing, arming "
+                  "logic, TEC loop, button input"),
+            fab=["one custom board or a COTS laser-driver + interlock board "
+                 "hybrid; the arming path is a two-stage key (arm + fire) "
+                 "matching the F/space control flow",
+                 "route the diode current in twisted pair away from sensor "
+                 "lines; verify the shutter timing edge against the cavity "
+                 "dump spec"],
+            evidence="ENGINEERING MODEL"))
+
+    # ---- 7. heat-director cone -------------------------------------------------
+    cone = dict(
+        name="heat-director cone (AlN)", len_mm=D["cone_len_mm"],
+        base_od_mm=D["cone_base_od_mm"], tip_od_mm=D["cone_tip_od_mm"],
+        wall_mm=D["cone_wall_mm"], liner_t_mm=D["cone_liner_t_mm"],
+        struts=D["cone_struts"], vents=D["cone_vents"], gap_mm=D["cone_gap_mm"],
+        mass_g=mass_of.get("heat-director cone (AlN)", 0.0) * 1000.0,
+        spec=("aluminium-nitride frustum with an aluminized inner liner; "
+              "re-vectors the blade-base radiation forward -- the ray-march "
+              "efficiency is computed, not asserted"),
+        fab=[f"spin/machine the AlN shell to the listed taper "
+             f"({D['cone_base_od_mm']:.0f} -> {D['cone_tip_od_mm']:.0f} mm over "
+             f"{D['cone_len_mm']:.0f} mm); sintered AlN is the spec, not a "
+             "bent sheet",
+             f"vapour-deposit the {D['cone_liner_t_mm']*1000:.0f} um aluminized "
+             "liner on the inside; the liner's absorptivity is a model "
+             "input, so surface finish matters to the number",
+             f"mount on {D['cone_struts']}x{D['cone_strut_w_mm']:.0f} mm struts at the "
+             f"{D['cone_gap_mm']:.0f} mm standoff gap; the standoff is functional "
+             "(it lets buoyant flow in) -- do not close it",
+             f"the {D['cone_vents']}x{D['cone_vent_d_mm']:.0f} mm vent holes set the "
+             "chimney draft; keep them clear when servicing"],
+        evidence="ENGINEERING MODEL -- ray-march performance is computed")
+
+    # ---- 8. reactant cartridges -------------------------------------------------
+    cartridges = dict(
+        name="reactant cartridges (regenerable)", n=D["cartridges"],
+        d_mm=D["cartridge_d_mm"], len_mm=D["cartridge_len_mm"],
+        mass_each_g=D["cartridge_mass_g"],
+        mass_g=mass_of.get("reactant cartridges (regenerable)", 0.0) * 1000.0,
+        spec=("sealed regenerable reactant cartridges in the pommel rack; "
+              "ash returns to the dock electrolyser (--lifetime), so these "
+              "are a working-mass container, not a consumable"),
+        fab=["procure rated pressure cartridges; the rack in the pommel "
+             "must present them to the bay feed valves in order",
+             "the dock interface is the only user-service point: eject, "
+             "dock, regenerate, re-seat",
+             "oxidizer packaging in a hand-held cartridge is tagged "
+             "FRONTIER in --lifetime -- the container spec exists, the "
+             "cryogenic handling does not"],
+        evidence="FRONTIER (oxidizer handling) / ENGINEERING MODEL (rack)")
+
+    # ---- 9. controls / misc ------------------------------------------------------
+    misc = [
+        dict(name="shutter + actuator", mass_g=mass_of.get("shutter + actuator", 0.0) * 1000.0),
+        dict(name="driver PCB + button", mass_g=mass_of.get("driver PCB + button", 0.0) * 1000.0),
+        dict(name="grip pads + seals + fasteners", n=D["grip_pad_rings"],
+             mass_g=mass_of.get("grip pads + seals + fasteners", 0.0) * 1000.0,
+             spec="silicone grip pads on the OD plus all seals and fasteners"),
+    ]
+
+    # ---- 10. assembly + QA sequence ----------------------------------------------
+    assembly = [
+        "1. Proof-load every CFRP-PEEK40 shell; witness-mark the stack seats.",
+        "2. Build the engine bay inside-out: crucible -> combustor envelope "
+        "-> buffer chips -> cavity coil -> shutter; verify each register "
+        "before closing the bay stack.",
+        "3. Wrap the bay insulation in order (alumina foam -> ceramic fibre "
+        "-> silica aerogel -> MLI -> carbon aerogel); stagger every joint.",
+        "4. Dress the heat rejection: spreader -> heat pipes -> radiator "
+        "fins; verify contact pressure and pipe orientation.",
+        "5. Build the grip bore: cell array + BMS -> wrap the grip stack "
+        "(polyimide aerogel -> MLI -> carbon aerogel) -> pads and seals.",
+        "6. Assemble the optical train cold: laser -> lens -> aperture -> "
+        "PhC chip -> coil input; alignment-check before any power.",
+        "7. Close the pommel: cartridge rack, dock interface, driver board, "
+        "cap; verify dock eject/re-seat action.",
+        "8. Fit the heat-director cone on its struts at the printed gap; "
+        "verify the vent pattern is unobstructed.",
+        "9. Energise ONLY through the interlock: BMS self-test -> optical "
+        "closure sensor -> arm key -> driver; the engine stays a burst "
+        "device (the thermal runtime limit is enforced by the model).",
+        "10. QA: hilt mass vs the budget total, packaging closure per "
+        "--hilt, grip skin temperature vs the ISO-13732-1 limit, every "
+        "ply service temperature vs its T_max.",
+    ]
+
+    # ---- 10. photonic phase blaster (companion; mechanicals real, core WALL) ----
+    bd = blaster_durability_report()
+    blaster = dict(
+        receiver=dict(
+            name="receiver / body shell", d_mm=D["bl_body_od_mm"],
+            len_mm=D["bl_body_len_mm"],
+            spec="vented receiver shell carrying barrel, chamber and grip",
+            fab=["machine or CFRP-mould the receiver tube; vent slots are "
+                 "functional (chimney draft), not cosmetic -- keep them open",
+                 "the matte finish is an emissivity input to the skin-"
+                 "temperature audit; do not chrome it"],
+            evidence="ENGINEERING MODEL"),
+        sleeve=dict(
+            name="insulation sleeve", stack_mm=bd["stack_mm"],
+            mass_g=bd["sleeve_mass_g"],
+            spec=(f"{bd['stack_mm']:.0f} mm Insulatrix/RTP2.0 gradient sleeve "
+                  "on the chamber -- the hilt bay stack thinned to a pistol"),
+            fab=["die-cut ply rings in the printed stack order, wrapped and "
+                 "staggered exactly like the hilt bay stack",
+                 f"skin {bd['skin_c']:.0f} C after a {bd['pellets_per_mag']}-shot "
+                 "string is the model's touch verdict -- it fails the "
+                 "ISO-13732-1 limit, so the sleeve exists but the shot "
+                 "string must be limited"],
+            evidence="ENGINEERING MODEL (sleeve) / WALL (touch safety over a string)"),
+        barrel=dict(
+            name="reflective barrel + AO muzzle", d_mm=D["bl_barrel_od_mm"],
+            len_mm=D["bl_barrel_len_mm"],
+            spec="mirror-angled barrel with external ribbed cooling fins; "
+                 "adaptive-optics muzzle with rangefinder + MEMS focus",
+            fab=["electroform or diamond-turn the internal mirror surface; "
+                 "the ribbed fins are machined on the OD, not added on",
+                 "the AO muzzle is a procured MEMS module + rangefinder; "
+                 "align it on the bench before the barrel is closed"],
+            evidence="ENGINEERING MODEL (mechanicals) / FRONTIER (AO at this flux)"),
+        magazine=dict(
+            name="grip + fuel magazine", len_mm=D["bl_mag_len_mm"],
+            pellets=bd["pellets_per_mag"],
+            spec=(f"drop-in pellet magazine: {bd['pellets_per_mag']} pellets at "
+                  f"{PHYS['blaster_pellet_pitch_mm']:.0f} mm pitch, "
+                  f"~{bd['fuel_ug_per_shot']:.1f} ug p-B11 per shot"),
+            fab=["the magazine body is a machined grip insert with a pellet "
+                 "track at the printed pitch -- real machining",
+                 "the p-B11 pellets themselves are the WALL item: no "
+                 "fabrication route exists; the spec fixes size, pitch and "
+                 "count only"],
+            evidence="ENGINEERING MODEL (magazine) / WALL (fuel pellets)"),
+        core=dict(
+            name="fusion chamber + densifier + reactor",
+            spec="p-B11 DPF chamber, photonic-crystal densifier, minuscule "
+                 "p-B11 reactor",
+            fab=["INTERFACE SPEC ONLY -- net-energy p-B11 has never been "
+                 "demonstrated at any scale; the model fixes envelopes, "
+                 "seats and feed interfaces, nothing more"],
+            evidence="ASSUMED / WALL"))
+
+    # ---- 11. what is deliberately not buildable ---------------------------------
+    walls = [
+        ("open-air megawatt plasma blade",
+         "WALL -- no buildable path exists: 11 MW continuous radiative loss "
+         "vs W-scale input, no current-return, no GHz MHD control"),
+        ("controlled dense-fuel combustor + cryogenic oxidizer feed",
+         "FRONTIER -- feed and packaging are unsolved research, not shop work"),
+        ("handheld net-energy p-B11 reactor",
+         "ASSUMED -- net-energy p-B11 has never been demonstrated at any scale"),
+        ("macroscopic 'solid light' blade",
+         "WALL -- photon binding at demonstrated scales has no static shear"),
+    ]
+
+    # ---- 12. consolidated bill of materials (live from the mass budget) ---------
+    # procurement class per line item, so the BOM doubles as a shopping list
+    procure_class = [
+        ("CFRP-PEEK40 braided tube stock", "composite supplier (mandrel OD = printed ID)"),
+        ("alumina foam / ceramic fibre / aerogel plies",
+         "insulation supplier, die-cut to the printed stack thicknesses"),
+        ("Al-foil MLI blanket + standoff mesh", "thermal-insulation supplier"),
+        ("HfC crucible liner", "UHTC ceramics supplier, isopressed+sintered"),
+        ("Inconel combustor envelope", "interface spec only -- FRONTIER feed"),
+        ("silica cavity coil + PhC/EIT dies + shutter array",
+         "optics foundry / photonics fab"),
+        (f"{P['wavelength_nm']:.0f} nm {P['laser_power_w']:.0f} W diode + TO-3 mount + "
+         "collimating lens + sapphire aperture", "photonics catalogue"),
+        ("single-stage TEC + Al collar + driver/interlock PCB",
+         "thermoelectric + electronics catalogue"),
+        ("Li-ion cells, BMS, nickel tab stock, fuse",
+         "battery pack assembler -- BMS is mandatory, not optional"),
+        ("Cu-water heat pipes + Al fin pack + graphene-diamond shim",
+         "thermal-hardware catalogue"),
+        ("sintered AlN cone blank + Al deposition service + strut stock",
+         "technical ceramics supplier"),
+        ("rated pressure cartridges + pommel rack hardware + dock eject mechanism",
+         "pressure-vessel + machine shop -- oxidizer handling is FRONTIER"),
+        ("OFHC Cu confinement rings + insulator beads", "machine shop"),
+        ("thermal glove (4-ply layup)", "fabricated per --glove, not procured"),
+        ("Nomex thread/binding, high-temp silicone adhesive, gaskets, fasteners",
+         "general hardware"),
+    ]
+    bom = dict(lines=procure_class,
+               total_parts_kg=mb["total_kg"],
+               total_parts_lb=mb["total_lb"],
+               note=("every line carries its honesty tag from the sections "
+                     "below; nothing on this list hides a WALL item behind a "
+                     "catalogue order"))
+
+    return dict(
+        shells=shells, insulation=insulation, hot_group=hot_group,
+        optics=optics, heat=heat, energy=energy, cone=cone,
+        cartridges=cartridges, misc=misc, assembly=assembly, blaster=blaster,
+        bom=bom, walls=walls,
+        total_kg=mb["total_kg"], total_lb=mb["total_lb"],
+        packaging_verdict=pk["all_fit"],
+    )
+
+
+def print_fabrication():
+    """The --fabrication report: every component's build data, grouped by
+    subsystem, with the buildable/frontier boundary printed where it
+    actually lives."""
+    r = hilt_fabrication_report()
+    print("=" * 78)
+    print("HILT FABRICATION -- every component, grouped by subsystem")
+    print("=" * 78)
+    print("  scope: buildable parts get real procedure; frontier parts get the")
+    print("  interface spec + the honesty tag that is the actual answer")
+    print()
+
+    print("-- 0. BILL OF MATERIALS + PROCUREMENT (the shopping list) --")
+    for item, source in r["bom"]["lines"]:
+        print(f"  {item:<62s} {source}")
+    print(f"  {r['bom']['note']}")
+    print()
+
+    print("-- 1. STRUCTURAL SHELLS (CFRP-PEEK40) --")
+    for s in r["shells"]:
+        print(f"  {s['name']}: {s['len_mm']:.0f} mm x OD {s['od_mm']:.0f} mm, "
+              f"wall {s['wall_mm']:.2f} mm, {s['mass_g']:.1f} g")
+        print(f"    spec: {s['spec']}")
+        print(f"    role: {s.get('role','')}" if s.get('role') else
+              f"    note: {s['name'].split()[0]} section")
+        for f in s["fab"]:
+            print(f"    fab : {f}")
+        print(f"    tol : {s['tol']}")
+        print()
+
+    print("-- 2. THERMAL INSULATION (inside -> out) --")
+    for zone in ("grip", "bay"):
+        label = "GRIP stack (G1-flex)" if zone == "grip" else "BAY stack (B1-gradient)"
+        print(f"  {label}:")
+        for ply in r["insulation"][zone]:
+            print(f"    {ply['name']:16s} {ply['t_mm']:4.1f} mm  k={ply['k']:.3f} "
+                  f"rho={ply['rho']:.0f}  T_max={ply['t_max']:.0f} K   [{ply['src']}]")
+    for n in r["insulation"]["notes"]:
+        print(f"  note: {n}")
+    print(f"  grip skin over the finished stack: {r['insulation']['grip_skin_k']-273.15:.1f} C (bare-hand safe)")
+    print()
+
+    print("-- 3. ENGINE-BAY HOT GROUP --")
+    for key in ("crucible", "combustor", "cavity_coil", "shutter", "confine_rings"):
+        p = r["hot_group"][key]
+        print(f"  {p['name']}: {p['spec']}")
+        for f in p["fab"]:
+            print(f"    {f}")
+        print(f"    [{p['evidence']}]")
+        print()
+
+    print("-- 4. OPTICAL TRAIN --")
+    for key in ("laser", "lens", "aperture", "phc", "tec"):
+        p = r["optics"][key]
+        print(f"  {p['name']}: {p['spec']}")
+        for f in p["fab"]:
+            print(f"    {f}")
+        print(f"    [{p['evidence']}]")
+        print()
+
+    print("-- 5. HEAT REJECTION --")
+    for key in ("radiator", "heat_pipes", "spreader"):
+        p = r["heat"][key]
+        print(f"  {p['name']}: {p['spec']}")
+        for f in p["fab"]:
+            print(f"    {f}")
+        print(f"    [{p['evidence']}]")
+        print()
+
+    print("-- 6. ENERGY BANK + ELECTRICAL --")
+    for key in ("bank", "pcb"):
+        p = r["energy"][key]
+        print(f"  {p['name']}: {p['spec']}")
+        for f in p["fab"]:
+            print(f"    {f}")
+        print(f"    [{p['evidence']}]")
+        print()
+
+    print("-- 7. HEAT-DIRECTOR CONE --")
+    p = r["cone"]
+    print(f"  {p['name']}: {p['spec']}  ({p['mass_g']:.1f} g)")
+    for f in p["fab"]:
+        print(f"    {f}")
+    print(f"    [{p['evidence']}]")
+    print()
+
+    print("-- 8. REACTANT CARTRIDGES --")
+    p = r["cartridges"]
+    print(f"  {p['n']}x {p['d_mm']:.0f}x{p['len_mm']:.0f} mm, "
+          f"{p['mass_each_g']:.0f} g each ({p['mass_g']:.0f} g rack total)")
+    print(f"  spec: {p['spec']}")
+    for f in p["fab"]:
+        print(f"    {f}")
+    print(f"    [{p['evidence']}]")
+    print()
+
+    print("-- 9. FINAL ASSEMBLY + QA --")
+    for s in r["assembly"]:
+        print(f"  {s}")
+    print()
+
+    print("-- 10. PHOTONIC PHASE BLASTER (companion -- mechanicals real, core WALL) --")
+    for key in ("receiver", "sleeve", "barrel", "magazine", "core"):
+        p = r["blaster"][key]
+        dims = ", ".join(f"{k.replace('_mm','').replace('_',' ')} {v:g} mm"
+                         for k, v in p.items()
+                         if k.endswith("_mm") and isinstance(v, (int, float)))
+        print(f"  {p['name']}: {dims}" if dims else f"  {p['name']}:")
+        print(f"    spec: {p['spec']}")
+        for f in p["fab"]:
+            print(f"    fab : {f}")
+        print(f"    [{p['evidence']}]")
+    print()
+
+    print("-- 11. DELIBERATELY SPEC-LEVEL ONLY --")
+    for name, why in r["walls"]:
+        print(f"  {name}: {why}")
+    print()
+    print(f"  reconciliation: total {r['total_kg']:.3f} kg = {r['total_lb']:.2f} lb; "
+          f"packaging {'FIT' if r['packaging_verdict'] else 'OVERFILLED'}")
+    print("  the buildable parts are real engineering; the frontier parts are")
+    print("  honest about being beyond current practice -- that boundary IS")
+    print("  the non-fictional answer.")
+
+
 def hilt_class_eval(spec):
     """Re-verify one weight-class build LIVE: re-price every part through
     hilt_mass_budget(spec), re-check the grip skin (bare-hand limit), the
@@ -9025,41 +10960,57 @@ def hilt_class_eval(spec):
     at the sustain draw for sustain-only classes."""
     sc = spec.get("scale", 1.0)
     mb = hilt_mass_budget(spec)
+    packaging = hilt_packaging_report(spec)
     grip = hilt_grip_heat_split(spec["grip_stack"], spec["wall_mm"] * MM, sc)
     struct_ok, sigma = hilt_bending_check(spec["wall_mm"] * MM, sc)
     out = dict(total_kg=mb["total_kg"], total_lb=mb["total_lb"],
                parts=mb["parts"], scale=sc,
+               packaging=packaging, packaging_ok=packaging["all_fit"],
                grip_skin_k=grip["t_skin_k"],
                grip_skin_c=grip["t_skin_k"] - 273.15,
                bare_hand_safe=grip["t_skin_k"] <= PHYS["grip_skin_limit_k"],
                sigma_mpa=sigma, struct_ok=struct_ok, spec=spec)
     if spec["engine"]:
         rpt = full_feasibility_report()
-        # honest runtime: reactant volume scales s^3 (fuel IS volume), the
-        # class buffer sizes the thermal window, and the parasitic heat
-        # dumps into the scaled interior mass.
-        chem_rt = (rpt["chem_runtime_s"] * sc ** 3
+        # honest scaling: at fixed combustor temperature the blackbody pump,
+        # fuel flow and waste heat scale with emitting AREA (~s^2), while
+        # reactant volume scales ~s^3. Fuel endurance therefore scales ~s,
+        # not s^3. The class buffer sizes the separate thermal window.
+        chem_rt = (rpt["chem_runtime_s"] * sc
                    * spec["cartridges"] / DIMS["cartridges"])
         cap_j = thermal_buffer_capacity_j(spec["buffer_kg"],
                                           PHYS["buffer_cp_j_kgk"],
                                           PHYS["buffer_delta_t_max_k"])
+        active_cooling_w = (PHYS.get("fusion_active_cooling_w", 0.0)
+                            if spec.get("fusion", False) else 0.0)
+        net_class_w = max(0.0, rpt["net_before_active_cooling_w"] - active_cooling_w)
         thermal_rt = thermally_limited_runtime_s(
-            cap_j, rpt["net_to_buffer_w"] * sc ** 3)
+            cap_j, net_class_w * sc ** 2)
         runtime = min(chem_rt, thermal_rt)
-        t_int, dt_int = hilt_interior_heatup_k(
-            rpt["parasitic_w"] * sc ** 3, runtime,
-            interior_mass_kg=0.12 * sc ** 3)
-        faces = hilt_layer_face_temps(spec["bay_stack"], t_int, runtime)
+        wall_transient = engine_wall_transient_report(
+            spec["bay_stack"], spec["wall_mm"] * MM, runtime,
+            hfc_t_mm=spec.get("hfc_t_mm", DIMS["hfc_crucible_t_mm"]),
+            geometry_scale=sc)
+        wall_faces = wall_transient["face_temps"]
+        faces = [(mk, t) for mk, t in wall_faces if mk in HILT_INS_MATS]
         viol = [(mk, round(t, 1)) for mk, t in faces
                 if t > HILT_INS_MATS[mk]["t_max"]]
+        t_int = wall_transient["hot_k"]
+        dt_int = t_int - PHYS["T_amb_K"]
+        bay_skin_k = wall_transient["outer_surface_k"]
         out.update(
             mode="MINI ENGINE" if sc < 0.95 else "FULL ENGINE",
             engine_runtime_s=runtime,
             chem_runtime_s=chem_rt, thermal_runtime_s=thermal_rt,
             t_interior_k=t_int, dt_interior_k=dt_int,
-            bay_skin_k=faces[-1][1] if faces else PHYS["T_amb_K"],
-            bay_skin_c=(faces[-1][1] if faces else PHYS["T_amb_K"]) - 273.15,
-            face_temps=faces, layer_violations=viol,
+            bay_skin_k=bay_skin_k,
+            bay_skin_c=bay_skin_k - 273.15,
+            face_temps=faces, wall_face_temps=wall_faces,
+            engine_wall_model=wall_transient["model"],
+            wall_heat_j=wall_transient["wall_heat_j"],
+            wall_heat_fraction_of_waste=(wall_transient["wall_heat_j"]
+                                          / max(1e-30, rpt["waste_heat_w"] * sc ** 2 * runtime)),
+            layer_violations=viol,
             crucible_margin_k=4173.0 - PHYS["chem_chamber_temp_k"])
         return out
     # sustain-only build: the energy bank drives the 8.2 W sustain laser
@@ -9091,12 +11042,25 @@ def hilt_class_ladder():
         cap_kg = cls_e["cap_lb"] / 2.20462
         meets_cap = ev["total_kg"] <= cap_kg + 1e-9
         ok = (meets_cap and ev["bare_hand_safe"] and ev["struct_ok"]
-              and not ev["layer_violations"]
+              and ev["packaging_ok"] and not ev["layer_violations"]
               and (not cls_e["spec"]["engine"] or ev["crucible_margin_k"] > 0.0))
+        failures = []
+        if not meets_cap:
+            failures.append("mass")
+        if not ev["packaging_ok"]:
+            failures.append("packaging")
+        if not ev["bare_hand_safe"]:
+            failures.append("grip heat")
+        if not ev["struct_ok"]:
+            failures.append("bending")
+        if ev["layer_violations"]:
+            failures.append("bay layer temperature")
+        verdict = ev["mode"] if ok else "INFEASIBLE"
         rows.append(dict(cls=cls_e["cls"], style=cls_e["style"],
                          cap_lb=cls_e["cap_lb"],
                          spec=cls_e["spec"], feasible=True, ok=ok,
-                         meets_cap=meets_cap, eval=ev, verdict=ev["mode"]))
+                         meets_cap=meets_cap, eval=ev, verdict=verdict,
+                         failures=failures))
     return rows
 
 
@@ -9169,21 +11133,31 @@ def buffer_to_blade_flow_report():
         beam_is_stabilized=beam["beam_is_stabilized"],
         route_a_works=route_a, route_b_works=route_b,
         hold_and_cut_possible=hold_and_cut,
+        hold_and_cut_arithmetic_possible=duty["hold_and_cut_arithmetic_possible"],
+        hold_and_cut_status=duty["hold_and_cut_status"],
         duty_period_ms=duty["period_s"] * 1000.0,
         chain_complete=beam["beam_is_stabilized"] and hold_and_cut,
         coexists_with_cutting_blade=beam["coexists_with_cutting_blade"],
-        wall="duty-cycle time-multiplexing required (hot plasma destroys EIT)")
+        wall=("hold-and-cut is undemonstrated in an open column: cold-injection duty cycling "
+              "is only frontier timing arithmetic, and the concentric route mixes in microseconds"))
 
 
 def enhanced_binding_report():
-    """The binding made stronger by every available mechanism. The base
-    photon-fluid binding (Kerr + Rydberg) is weak (~2.4 Pa), but adding
-    magnetic Z-pinch, OAM centrifugal barrier, and PhC band-edge
-    confinement raises the effective stiffness by orders of magnitude.
+    """A clearly-labelled upper-bound *scenario* for stronger photon binding,
+    not a demonstrated binding model.
 
-    This is the 'binding effects made stronger by any means' the brief
-    asks for -- every real mechanism that confines the photon gas,
-    summed into one effective stiffness."""
+    The directly relevant demonstrated photon-interaction pressure remains the
+    cryogenic Kerr/Rydberg-EIT scale (~Pa). The larger terms below are NOT
+    independent established photon-binding mechanisms: metamaterial Kerr and
+    PhC multipliers are speculative coefficients; magnetic pressure acts on
+    charged plasma rather than neutral photons; and OAM carries angular
+    momentum but does not by itself confine a free photon gas. The sum is
+    therefore retained only as a parametric "what if these coupling factors
+    existed?" envelope. Because the mechanisms overlap and some do not act on
+    photons at all, they are not summed; the strongest single speculative
+    optical term is the non-additive envelope. ``binding_holds``/
+    ``behaves_solid``/``can_parry`` are judged from the demonstrated pressure;
+    separate envelope keys report the hypothetical case."""
     base = photon_binding_report()
     p_kerr = base["bulk_pa"]
     # engineered Kerr medium (metamaterial enhancement of n2)
@@ -9199,7 +11173,7 @@ def enhanced_binding_report():
     l = oam_topological_charge()
     r_blade = DIMS["blade_d_mm"] * MM / 2.0
     m_eff = base["m_eff_kg"]
-    n_photon = base.get("n_for_rubber_m3", 1e25)
+    n_photon = PHYS["n_target_m3"]
     p_oam_cent = (n_photon * l ** 2 * hbar ** 2
                   / (2.0 * m_eff * r_blade ** 2)) if m_eff > 0 else 0.0
     # total OAM confinement: centrifugal term PLUS the factor by which the
@@ -9214,145 +11188,201 @@ def enhanced_binding_report():
     rydberg_j = rydberg_pair_binding_energy_j(eit_transparency_bandwidth_hz())
     n_rydberg = PHYS["rydberg_blockade_density_m3"]
     p_rydberg = n_rydberg * rydberg_j
-    p_total = p_kerr_enhanced + p_mag + p_oam + p_phc + p_rydberg
+    # These coupling factors are not independent established mechanisms and
+    # must not be added as though they compound. In particular, magnetic
+    # pressure acts on charged plasma, not neutral photons. For the optical
+    # what-if, use the strongest single speculative mechanism as a conservative
+    # non-additive upper envelope; keep the old naive sum only as a diagnostic
+    # of why the earlier envelope was inflated.
+    p_best_speculative_optical = max(p_kerr_enhanced, p_oam, p_phc)
+    p_naive_incompatible_sum = p_kerr_enhanced + p_mag + p_oam + p_phc + p_rydberg
+    p_total = p_best_speculative_optical
     solid = solid_pct(p_total)
     # can the bound photon fluid parry a physical blade? compare to the
     # shear stress a real steel swing puts on the column
     tau_required = base["tau_required_pa"]
-    can_parry = p_total >= tau_required
-    shear_margin = p_total / tau_required if tau_required > 0 else float("inf")
+    p_demonstrated = p_kerr + p_rydberg
+    p_speculative_optical = p_best_speculative_optical
+    can_parry_envelope = p_total >= tau_required
+    shear_margin_envelope = p_total / tau_required if tau_required > 0 else float("inf")
+    shear_margin_demonstrated = (p_demonstrated / tau_required
+                                 if tau_required > 0 else float("inf"))
     enhancement = p_total / p_kerr if p_kerr > 0 else float("inf")
     return dict(
         p_kerr_base_pa=p_kerr,
         p_kerr_enhanced_pa=p_kerr_enhanced,
         kerr_enhancement_factor=kerr_factor,
         p_magnetic_pa=p_mag, b_axial_t=b_axial,
+        magnetic_applies_to="charged plasma mechanical confinement, not direct photon binding",
         p_oam_pa=p_oam, oam_charge_l=l,
         p_phc_pa=p_phc, phc_confinement_factor=phc_factor,
-        p_total_pa=p_total,
-        p_total_kpa=p_total / 1000.0, p_total_mpa=p_total / 1e6,
+        p_rydberg_pa=p_rydberg,
+        p_demonstrated_pa=p_demonstrated,
+        p_speculative_optical_pa=p_speculative_optical,
+        p_upper_envelope_pa=p_total,
+        p_upper_envelope_kpa=p_total / 1000.0,
+        p_naive_incompatible_sum_pa=p_naive_incompatible_sum,
+        magnetic_excluded_from_optical_envelope=True,
+        optical_mechanisms_nonadditive=True,
         solid_pct=solid, enhancement_factor=enhancement,
+        demonstrated_solid_pct=solid_pct(p_demonstrated),
         base_solid_pct=solid_pct(p_kerr),
         tau_required_pa=tau_required,
-        can_parry=can_parry, shear_margin=shear_margin,
-        behaves_solid=p_total > 10000.0,
-        binding_holds=p_total > p_kerr * 100.0,
+        can_parry=False,
+        shear_margin=shear_margin_demonstrated,
+        envelope_can_parry=can_parry_envelope,
+        envelope_shear_margin=shear_margin_envelope,
+        behaves_solid=False,
+        envelope_behaves_solid=p_total > 10000.0,
+        binding_holds=False,
+        envelope_binding_holds=p_total > p_kerr * 100.0,
+        evidence_status="SPECULATIVE UPPER ENVELOPE -- not demonstrated photon binding",
         mechanisms=[
-            f"engineered Kerr (x{kerr_factor:.0f}): {p_kerr_enhanced:.1f} Pa",
-            f"magnetic Z-pinch ({b_axial:.1f} T Halbach): {p_mag:.0f} Pa",
-            f"OAM confinement (l={l}, x{oam_factor:.0f}): {p_oam:.1f} Pa",
-            f"PhC band-edge (x{phc_factor:.0f}): {p_phc:.1f} Pa",
-            f"Rydberg blockade: {p_rydberg:.2e} Pa",
+            f"demonstrated Kerr/Rydberg scale: {p_demonstrated:.2f} Pa (cryogenic EIT only)",
+            f"speculative engineered Kerr (x{kerr_factor:.0f}): {p_kerr_enhanced:.1f} Pa",
+            f"plasma magnetic pressure ({b_axial:.1f} T Halbach): {p_mag:.0f} Pa -- not direct photon binding",
+            f"speculative OAM term (l={l}, x{oam_factor:.0f}): {p_oam:.1f} Pa",
+            f"speculative PhC band-edge multiplier alone (x{phc_factor:.0f}): {p_phc:.1f} Pa",
+            "these optical terms are non-additive; the envelope uses the strongest single one",
         ])
 
 
 def superheated_blade_report():
-    """The blade at near-light-density: the photon density pushed to the
-    maximum the enhanced binding can hold. The binding ceiling sets the
-    maximum density, and the blade temperature follows from the photon
-    gas pressure at that density.
+    """Pressure-limited photon-gas ceiling inside the speculative binding envelope.
 
-    'Near-light-density' means the photon number density approaches the
-    wavelength-cubed limit: n ~ 1/lambda^3 ~ 2e24 m^-3 for 800nm. At this
-    density the photon gas pressure is enormous, and only the enhanced
-    binding (Kerr + magnetic + OAM + PhC) can hold it."""
+    Two common but incorrect statements are explicitly avoided here:
+      * photons have no wavelength-cubed packing limit -- they are bosons and
+        many photons can occupy one mode; 1/lambda^3 is only a mode-volume scale;
+      * a directed/monochromatic photon population does not have a thermodynamic
+        temperature merely because it has energy density. The reported T is an
+        equivalent-blackbody temperature if the population thermalized.
+
+    The numerical ceiling is therefore an upper-envelope thought experiment,
+    not a claim of a physical free-space blade state."""
     binding = enhanced_binding_report()
-    p_max = binding["p_total_pa"]
-    # photon-gas pressure P = n*E/3 -> max density the binding can hold
+    p_max = binding["p_upper_envelope_pa"]
+    # Isotropic photon-gas pressure P = u/3 = n*E/3. This relation does not
+    # apply exactly to a directed beam, but is the relevant trapped-gas envelope.
     e_ph = photon_energy_j(PHYS["wavelength_nm"] * NM)
     n_max = 3.0 * p_max / e_ph
-    # wavelength-cubed reference density: n ~ 1/lambda^3
-    n_wavelength = 1.0 / (PHYS["wavelength_nm"] * NM) ** 3
-    density_fraction = n_max / n_wavelength
-    exceeds_light_density = density_fraction > 1.0
-    # effective temperature of the trapped photon gas:
-    # u = a*T^4 with a = 4*sigma/c
-    stefan_boltzmann = 5.670374419e-8
-    radiation_constant = 4.0 * stefan_boltzmann / c
+    # Mode-volume reference only: there is no fundamental photon-density cap here.
+    n_mode_ref = 1.0 / (PHYS["wavelength_nm"] * NM) ** 3
+    density_fraction = n_max / n_mode_ref
+    above_mode_scale = density_fraction > 1.0
+    radiation_constant = 4.0 * SIGMA_SB / c
     u = n_max * e_ph
-    t_eff = (u / radiation_constant) ** 0.25 if u > 0 else 0.0
-    # the enhanced binding holds the column at this density
-    binding_holds = True
-    superheated = t_eff > PHYS["plasma_temp_K"]
-    # stored energy in the full blade volume
+    t_equiv = (u / radiation_constant) ** 0.25 if u > 0 else 0.0
+    # Pressure-limited only inside the speculative envelope. Demonstrated
+    # photon binding is orders weaker and free-space confinement is absent.
+    binding_holds = False
+    exceeds_plasma_equiv = t_equiv > PHYS["plasma_temp_K"]
     blade_vol = math.pi * (DIMS["blade_d_mm"] * MM / 2.0) ** 2 * DIMS["blade_len_m"]
     energy_stored = u * blade_vol
-    # can the power source sustain it? the micro fusion reactor + chem
-    fusion = micro_fusion_reactor_report()
-    p_available = fusion["p_total_thermal_w"]
-    power_sufficient = p_available > 100.0
+    # If the photon population somehow thermalized into an emissive surface
+    # state, this is the continuous blackbody replacement power. It is not a
+    # literal non-equilibrium photon-gas loss rate, but it is a useful upper-
+    # envelope power scale and avoids the old arbitrary 100 W comparison.
+    p_thermalized_w, blade_area = blade_power_budget(
+        DIMS["blade_len_m"], DIMS["blade_d_mm"] * MM, t_equiv, PHYS["blade_emissivity_upper"])
+    feas = full_feasibility_report()
+    pulse_avg_w = feas["cavity_dump_energy_j"] * feas["rep_rate_hz"]
+    p_available = PHYS["laser_power_sustain_w"] + pulse_avg_w
+    power_sufficient = p_available >= p_thermalized_w
     return dict(
-        n_max_m3=n_max, n_wavelength_m3=n_wavelength,
+        n_max_m3=n_max, n_mode_volume_reference_m3=n_mode_ref,
         density_fraction=density_fraction,
-        near_light_density=density_fraction > 0.01,
-        exceeds_light_density=exceeds_light_density,
+        above_mode_volume_scale=above_mode_scale,
+        mode_volume_scale_not_density_limit=True,
         p_binding_pa=p_max, e_photon_j=e_ph,
         u_energy_density_j_m3=u,
-        t_eff_k=t_eff, t_eff_ev=t_eff * 8.617333262e-5,
-        superheated=superheated, binding_holds=binding_holds,
-        blade_volume_m3=blade_vol,
+        t_equiv_blackbody_k=t_equiv, t_equiv_blackbody_ev=t_equiv * 8.617333262e-5,
+        t_eff_k=t_equiv, t_eff_ev=t_equiv * 8.617333262e-5,  # legacy numeric aliases
+        exceeds_plasma_equivalent_temp=exceeds_plasma_equiv,
+        superheated=exceeds_plasma_equiv,  # legacy alias; means equivalent-temperature excess only
+        equivalent_temperature_not_thermodynamic=True,
+        binding_holds=binding_holds,
+        speculative_upper_envelope=True,
+        evidence_status=binding["evidence_status"],
+        blade_volume_m3=blade_vol, blade_area_m2=blade_area,
         energy_stored_j=energy_stored, energy_stored_kj=energy_stored / 1000.0,
+        p_thermalized_blackbody_w=p_thermalized_w,
+        p_sustain_required_w=p_thermalized_w,  # legacy key; see thermalized caveat
         p_available_w=p_available, power_sufficient=power_sufficient,
-        fusion_power_w=fusion["p_electric_w"], chem_power_w=fusion["p_chem_w"],
-        description="blade at near-light-density, binding holds at the enhanced ceiling")
+        power_shortfall=(p_thermalized_w / p_available if p_available > 0 else float("inf")),
+        laser_optical_w=PHYS["laser_power_sustain_w"],
+        pulse_average_optical_w=pulse_avg_w,
+        available_power_is_upper_bound=True,
+        description=("pressure-limited speculative photon-gas ceiling; density scale and "
+                     "temperature are reference/equivalent quantities, not physical limits "
+                     "or proof of a thermalized blade"),
+    )
 
 
 def oam_binding_synch_report():
-    """The binding holds DURING the chemical photon reaction because the
-    spiral PhC's chiral symmetry is preserved through the EIT dark state.
-    The dark-state polariton carries the same OAM as the input photon
-    (OAM is conserved in EIT storage -- Walker, Halevy & Nagourney, PRL 120,
-    203201, 2018), so the twist is maintained while the light is stopped.
+    """OAM persistence through the EIT storage chain and hilt-spiral bookkeeping.
 
-    The hilt's glass spiral housing rotates in synch with the crystal's twist,
-    providing mechanical stability for the chiral lattice during the chemical
-    reaction's thermal pulse. The synch is maintained by piezoelectric
-    actuation that matches the crystal's twist rate."""
+    The dark-state polariton can carry the same topological charge as the input
+    photon (OAM storage is demonstrated in controlled EIT experiments), but that
+    does not establish survival in a combustion-driven handheld hilt. The glass
+    spiral is structural/symbolic: the optical helical phase pitch is l*lambda,
+    so phase-front rotation at fixed z is optical-frequency-class, not something
+    a piezo-actuated bulk housing can mechanically chase."""
     l = oam_topological_charge()
-    pitch = spiral_phc_pitch_m(l)
+    structure_pitch = spiral_phc_pitch_m(l)
+    pitch = oam_phase_pitch_m(l)
     twist_rate = spiral_phc_twist_rate_rad_m(l)
-    oam_per_photon = oam_angular_momentum_per_photon_j(l)
-    # the chemical reaction's thermal/acoustic pulse -- binding must hold
-    # through it; the dark-state polariton stores the twist without loss
+    oam_per_photon = oam_angular_momentum_per_photon_js(l)
     chem_pulse_s = PHYS.get("shutter_open_s", 1e-9)
-    # how far the hilt glass spiral housing rotates during one pulse
-    hilt_rotation_rad = twist_rate * DIMS["blade_len_m"] * chem_pulse_s
-    # OAM is conserved in EIT storage (PRL 120, 203201) -- the stopped
-    # polariton keeps the input photon's topological charge
-    oam_conserved_in_storage = True
-    # the spiral PhC's chiral lattice is preserved through the pulse
-    chirality_preserved = True
-    # the twist also carries torque to the target
+    blade_twist_rad = twist_rate * DIMS["blade_len_m"]
+    phasefront_rate_hz = c / pitch if pitch > 0 else float("inf")
+    phasefront_turns = phasefront_rate_hz * chem_pulse_s
+    phasefront_travel_m = c * chem_pulse_s
+    oam_conserved_in_storage = True       # demonstrated for controlled EIT pulses
+    chirality_preserved = True            # structural lattice symmetry
+    combustion_environment_demonstrated = False
     blade_power = PHYS["laser_power_w"]
     torque = oam_torque_on_target_nm(blade_power, l)
-    binding_holds_during_reaction = (oam_conserved_in_storage
-                                    and chirality_preserved)
+    binding_holds_during_reaction = False
+    conditional_binding_holds = (oam_conserved_in_storage
+                                 and chirality_preserved)
     return dict(
         topological_charge=l,
-        pitch_mm=pitch * 1000.0,
+        pitch_mm=structure_pitch * 1000.0,  # legacy structural-spiral key
+        optical_phase_pitch_mm=pitch * 1000.0,
+        structural_pitch_mm=structure_pitch * 1000.0,
         twist_rate_rad_m=twist_rate,
         twist_rate_rev_m=twist_rate / (2.0 * math.pi),
-        oam_per_photon_j=oam_per_photon,
+        blade_total_twist_rad=blade_twist_rad,
+        blade_total_twist_deg=math.degrees(blade_twist_rad),
+        chem_pulse_s=chem_pulse_s, chem_pulse_ns=chem_pulse_s * 1e9,
+        phasefront_rate_hz=phasefront_rate_hz,
+        phasefront_turns_during_pulse=phasefront_turns,
+        phasefront_travel_m=phasefront_travel_m,
+        mechanical_phase_tracking_possible=phasefront_rate_hz < 1e6,
+        oam_per_photon_js=oam_per_photon,
+        oam_per_photon_j=oam_per_photon,  # legacy key; units are J*s
         oam_per_photon_hbar=oam_per_photon / hbar,
         torque_on_target_nm=torque,
         blade_power_w=blade_power,
-        hilt_rotation_during_pulse_rad=hilt_rotation_rad,
-        hilt_rotation_during_pulse_deg=math.degrees(hilt_rotation_rad),
         oam_conserved_in_storage=oam_conserved_in_storage,
         chirality_preserved=chirality_preserved,
+        combustion_environment_demonstrated=combustion_environment_demonstrated,
+        conditional_binding_holds=conditional_binding_holds,
         binding_holds_during_reaction=binding_holds_during_reaction,
-        synch_note="hilt glass spiral rotates in synch with PhC twist via piezoelectric actuation; OAM conserved through EIT dark state")
+        reaction_binding_status=("UNPROVEN -- cryogenic EIT OAM storage does not establish "
+                                 "survival in a combustion hilt"),
+        synch_note=("the macroscopic glass spiral is symbolic/structural, not the optical "
+                    "phase pitch; piezo can align or modulate the mode converter but cannot "
+                    "track the optical-frequency-class helical phase front"))
 
 
 def multichannel_piston_report(pump_power_w=None, n_held_m3=None, area_m2=None):
-    """The 10 W design pump saturates a single buffer channel (v_front > c),
-    so the real architecture is N parallel PhC/EIT channels, each pumped below
-    its saturation. This computes N, the per-channel power, the total chip area
-    and whether the array fits in the emitter head.
+    """Parallel PhC/EIT piston channels needed before one channel saturates.
 
-    Each channel is a W1 waveguide (~2 um wide including the hole lattice) on
-    a single PhC slab, with its own EIT storage cell and control beam. The
-    channels are interleaved on one chip -- the limiting dimension is width."""
+    Photon-number conservation gives v_front = Phi/(n A). Requiring v_front < c
+    sets a maximum per-channel pump power n A c E_photon. The total chip width
+    uses a conservative 4 um pitch per W1-style channel; length is governed by
+    the longer of the taper and storage cell."""
     pump_power_w = PHYS["laser_power_w"] if pump_power_w is None else pump_power_w
     if n_held_m3 is None:
         barrier_j = phc_bandgap_barrier_j()
@@ -9362,45 +11392,65 @@ def multichannel_piston_report(pump_power_w=None, n_held_m3=None, area_m2=None):
         n_held_m3 = min(n_store_cap, n_spill)
     area_m2 = area_m2 if area_m2 is not None else waveguide_mode_area_m2()
     e_ph = photon_energy_j(PHYS["wavelength_nm"] * NM)
-    # per-channel saturation: the flux that would push the front at c
     p_max = piston_flux_for_front_speed(c, n_held_m3, area_m2) * e_ph
-    n_channels = max(1, int(math.ceil(pump_power_w / p_max)))
+    margin_target = max(1.0, PHYS.get("piston_channel_margin", 1.0))
+    n_channels = (max(1, int(math.ceil(margin_target * pump_power_w / p_max)))
+                  if p_max > 0 else 1)
     p_per_channel = pump_power_w / n_channels
     v_per_channel = piston_front_velocity_m_s(p_per_channel / e_ph, n_held_m3, area_m2)
-    # W1 waveguide pitch on the shared chip
     pitch_um = 4.0
     total_width_um = n_channels * pitch_um
     chip_w_mm = DIMS["phc_chip_w_mm"]
     fits_on_chip = total_width_um <= chip_w_mm * 1000.0
     taper_len_um = optimize_phc_taper()["taper_len_m"] * 1e6
     total_store_len_um = DIMS["buf_store_len_um"]
-    chip_footprint_mm2 = (total_width_um / 1000.0) * max(taper_len_um, total_store_len_um) / 1000.0
+    channel_len_um = max(taper_len_um, total_store_len_um)
+    channel_footprint_mm2 = (pitch_um / 1000.0) * channel_len_um / 1000.0
+    chip_footprint_mm2 = n_channels * channel_footprint_mm2
+    chip_area_mm2 = chip_w_mm * DIMS["phc_chip_d_mm"]
+    fits_footprint = chip_footprint_mm2 <= chip_area_mm2
     return dict(
         n_channels=n_channels,
         p_per_channel_w=p_per_channel,
         v_per_channel_m_s=v_per_channel,
         v_per_channel_frac_c=v_per_channel / c,
         p_max_channel_w=p_max,
+        margin_target=margin_target,
+        saturation_margin=(p_max / p_per_channel if p_per_channel > 0 else float("inf")),
         pitch_um=pitch_um,
         total_width_um=total_width_um,
         total_width_mm=total_width_um / 1000.0,
         chip_w_mm=chip_w_mm,
+        chip_d_mm=DIMS["phc_chip_d_mm"],
         fits_on_chip=fits_on_chip,
         taper_len_um=taper_len_um,
+        store_len_um=total_store_len_um,
+        channel_len_um=channel_len_um,
+        channel_footprint_mm2=channel_footprint_mm2,
         chip_footprint_mm2=chip_footprint_mm2,
-        saturated_single_channel=pump_power_w > p_max)
+        chip_area_mm2=chip_area_mm2,
+        fits_footprint=fits_footprint,
+        n_held_m3=n_held_m3,
+        mode_area_m2=area_m2,
+        note=("parallelism solves flux saturation only; it does not solve the "
+              "cryogenic/thermal-environment or macroscopic-blade energy walls"),
+    )
 
 
 def optimize_binding_chain(iters=None, seed=4242):
     """Search the binding chain for the most stationary hold that still meets
     the project's own targets. Objective: MINIMISE the residual drift, subject
     to (a) the barrier genuinely containing the column, (b) the binding
-    surviving the 4 K store, (c) the held density landing in the 1e20-1e25 band,
-    (d) 'solid' >= the target, and (e) storing at least as much energy as the
-    nominal design -- so the drift is not simply bought by shrinking the store.
+    surviving the 4 K store, (c) the held density landing in the 1e20-1e25
+    target-density band, and (d) storing at least as much energy as the nominal
+    design -- so the drift is not simply bought by shrinking the store.
+    Pressure is retained only as an energy-density diagnostic, never as a
+    solidity requirement.
 
-    Returns the best point, the nominal point for comparison, and the feasible
-    count (so a search that found nothing says so rather than inventing one)."""
+    The sampled parameter ranges combine best-case values from different
+    material systems, so the result is a parametric upper envelope rather than
+    a buildable single-device design. Returns the best point, the nominal point
+    for comparison, and the feasible count."""
     iters = PHYS["system_search_iters"] if iters is None else iters
     rng = random.Random(seed)
     nominal = photon_buffer_report()
@@ -9433,7 +11483,10 @@ def optimize_binding_chain(iters=None, seed=4242):
         nominal_drift_m=zero_velocity_report()["drift_best_m"],
         nominal_solid_pct=nominal["solid_pct_buffer"],
         nominal_e_stored_j=e_floor,
-        zero_point_m=zero_point_displacement_m())
+        zero_point_m=zero_point_displacement_m(),
+        pressure_is_not_shear_strength=True,
+        composite_best_case_only=True,
+        demonstrated_hardware=False)
 
 
 def optimize_blade_column(iters=None, seed=1717):
@@ -9461,6 +11514,11 @@ def optimize_blade_column(iters=None, seed=1717):
         refill = column_refill_mass_kg(length, dia_mm * MM, n_seed, amu) * fusion
         if refill > 1e-9:
             continue
+        warm_speed = thermal_speed_m_s(PHYS["seed_vapour_temp_k"], amu)
+        cold_state_prep_s = ((dia_mm * MM / 2.0) / warm_speed
+                             + PHYS["plasma_recomb_time_s"])
+        if cold_state_prep_s >= 0.1 / fusion:
+            continue
         n_feasible += 1
         if best is not None and v_duty >= best["v_duty_m_s"]:
             continue
@@ -9469,18 +11527,24 @@ def optimize_blade_column(iters=None, seed=1717):
                     seed_density_m3=n_seed, v_duty_m_s=v_duty,
                     below_c=c / v_duty if v_duty > 0 else float("inf"),
                     refill_kg_s=refill,
-                    refill_ug_hr=refill * 3600.0 * 1e9)
+                    refill_ug_hr=refill * 3600.0 * 1e9,
+                    cold_state_prep_s=cold_state_prep_s)
     nominal = duty_cycle_blade_report()
     return dict(best=best, n_feasible=n_feasible, iters=iters,
                 nominal_v_duty_m_s=nominal["v_duty_m_s"],
-                nominal_refill_ug_hr=nominal["refill_ug_hr"])
+                nominal_refill_ug_hr=nominal["refill_ug_hr"],
+                frontier_timing_arithmetic_only=True,
+                demonstrated_hardware=False,
+                thermal_state_control_unresolved=True)
 
 
 def blaster_enhanced_binding_report():
-    """The enhanced binding in the PhC densifier. The same 5 mechanisms
-    as the saber's enhanced binding, scaled to the pistol's PhC densifier.
-    The binding holds the light bullet together as it exits the muzzle,
-    keeping it coherent over the engagement range."""
+    """Speculative upper-envelope binding in the PhC densifier. The in-medium
+    Kerr/Rydberg interaction scale is real, but the large Kerr/PhC/OAM
+    multipliers and the magnetic term are not demonstrated mechanisms for
+    binding a free-space photon bolt. They are retained only as a labelled
+    what-if scenario; in free space the pulse still disperses according to
+    ordinary optics."""
     l = PHYS["blaster_oam_charge"]
     kerr_factor = PHYS["blaster_kerr_factor"]
     b_axial = PHYS["blaster_mag_assist_t"]
@@ -9494,23 +11558,36 @@ def blaster_enhanced_binding_report():
     p_phc = p_kerr_enhanced * phc_factor
     rydberg_j = rydberg_pair_binding_energy_j(eit_transparency_bandwidth_hz())
     p_rydberg = PHYS["rydberg_blockade_density_m3"] * rydberg_j
-    p_total = p_kerr_enhanced + p_mag + p_oam + p_phc + p_rydberg
+    # Non-additive speculative optical envelope: magnetic pressure is a plasma
+    # term, and overlapping Kerr/OAM/PhC multipliers cannot simply be summed.
+    p_best_speculative_optical = max(p_kerr_enhanced, p_oam, p_phc)
+    p_naive_incompatible_sum = p_kerr_enhanced + p_mag + p_oam + p_phc + p_rydberg
+    p_total = p_best_speculative_optical
     solid = solid_pct(p_total)
+    p_demonstrated = p_kerr + p_rydberg
     return dict(
         p_kerr_base_pa=p_kerr, p_kerr_enhanced_pa=p_kerr_enhanced,
         p_magnetic_pa=p_mag, p_oam_pa=p_oam, p_phc_pa=p_phc,
         p_rydberg_pa=p_rydberg,
-        p_total_pa=p_total, p_total_kpa=p_total / 1000.0,
+        p_demonstrated_pa=p_demonstrated,
+        p_upper_envelope_pa=p_total, p_upper_envelope_kpa=p_total / 1000.0,
+        p_naive_incompatible_sum_pa=p_naive_incompatible_sum,
+        magnetic_excluded_from_optical_envelope=True,
+        optical_mechanisms_nonadditive=True,
         solid_pct=solid,
+        demonstrated_solid_pct=solid_pct(p_demonstrated),
         enhancement_factor=p_total / p_kerr if p_kerr > 0 else float("inf"),
-        behaves_solid=p_total > 10000.0,
-        binding_holds=p_total > p_kerr * 100.0,
+        behaves_solid=False,
+        envelope_behaves_solid=p_total > 10000.0,
+        binding_holds=False,
+        envelope_binding_holds=p_total > p_kerr * 100.0,
+        evidence_status="SPECULATIVE UPPER ENVELOPE -- not demonstrated free-space photon binding",
         mechanisms=[
-            f"engineered Kerr (x{kerr_factor:.0f}): {p_kerr_enhanced:.1f} Pa",
-            f"magnetic Z-pinch ({b_axial:.1f} T): {p_mag:.0f} Pa",
-            f"OAM confinement (l={l}, x{oam_factor:.0f}): {p_oam:.1f} Pa",
-            f"PhC band-edge (x{phc_factor:.0f}): {p_phc:.1f} Pa",
-            f"Rydberg blockade: {p_rydberg:.2e} Pa",
+            f"demonstrated Kerr/Rydberg scale: {p_demonstrated:.2f} Pa (in cryogenic EIT medium)",
+            f"speculative engineered Kerr (x{kerr_factor:.0f}): {p_kerr_enhanced:.1f} Pa",
+            f"plasma magnetic pressure ({b_axial:.1f} T): {p_mag:.0f} Pa -- not direct photon binding",
+            f"speculative OAM multiplier (l={l}, x{oam_factor:.0f}): {p_oam:.1f} Pa",
+            f"speculative PhC band-edge multiplier (x{phc_factor:.0f}): {p_phc:.1f} Pa",
         ])
 
 
@@ -9528,11 +11605,12 @@ def blaster_fusion_reactor_report():
     reactions_per_s = p_thermal / e_per_reaction
     mass_per_reaction = 1.992646884e-26   # kg of p+B11 fuel per reaction
     fuel_kg_s = reactions_per_s * mass_per_reaction
-    fuel_ug_s = fuel_kg_s * 1e6
-    runtime_s = 0.001 / fuel_kg_s if fuel_kg_s > 0 else float("inf")
+    fuel_ug_s = fuel_kg_s * 1e9
+    fuel_load_kg = 0.001  # explicit 1 g comparison load, not a modeled magazine inventory
+    runtime_s = fuel_load_kg / fuel_kg_s if fuel_kg_s > 0 else float("inf")
     # does the reactor physically fit inside the receiver?
     receiver_vol_cm3 = (math.pi * (DIMS["bl_body_od_mm"] / 2.0) ** 2
-                        * DIMS["bl_body_len_mm"])
+                        * DIMS["bl_body_len_mm"]) / 1000.0   # mm^3 -> cm^3
     reactor_vol_cm3 = PHYS["blaster_fusion_vol_cm3"]
     fits = reactor_vol_cm3 < receiver_vol_cm3 * 0.15
     mass_kg = PHYS["blaster_fusion_mass_kg"]
@@ -9546,7 +11624,7 @@ def blaster_fusion_reactor_report():
     power_sufficient = p_electric >= total_aux
     return dict(
         p_thermal_w=p_thermal, p_electric_w=p_electric, p_waste_w=p_waste,
-        eta=eta, fuel_ug_s=fuel_ug_s, runtime_min=runtime_s / 60.0,
+        eta=eta, fuel_ug_s=fuel_ug_s, fuel_load_kg=fuel_load_kg, runtime_min=runtime_s / 60.0,
         reactor_mass_kg=mass_kg, reactor_vol_cm3=reactor_vol_cm3,
         receiver_vol_cm3=receiver_vol_cm3, fits_in_receiver=fits,
         is_fightable=is_fightable, is_aneutronic=is_aneutronic,
@@ -9554,7 +11632,10 @@ def blaster_fusion_reactor_report():
         phc_w=phc_power, total_aux_w=total_aux,
         power_sufficient=power_sufficient,
         spare_w=p_electric - total_aux,
-        description="minuscule p-B11 IEC fusion reactor, 120g, 8cm^3, aneutronic")
+        net_energy_demonstrated=False,
+        technology_status="ASSUMED -- handheld net-energy p-B11 has never been demonstrated",
+        description=(f"assumed minuscule p-B11 IEC fusion reactor, "
+                     f"{mass_kg * 1000.0:.0f} g, {reactor_vol_cm3:.0f} cm^3, aneutronic"))
 
 
 def blaster_gauntlet_report():
@@ -9568,48 +11649,84 @@ def blaster_gauntlet_report():
     r_gauntlet = gauntlet_t / (k_gauntlet * gauntlet_area)
     peltier_w = PHYS["blaster_gauntlet_peltier_w"]
     waste_w = PHYS["blaster_fusion_power_w"] * (1.0 - PHYS["blaster_fusion_eta"])
-    residual_w = waste_w * 0.01
+    residual_frac = 0.01
+    residual_w = waste_w * residual_frac
     net_heat = max(0.0, residual_w - peltier_w)
     dT = net_heat * r_gauntlet
     hand_temp_k = PHYS["T_amb_K"] + dT
+    # A Peltier does not destroy heat. At an optimistic small-signal COP of 2,
+    # pumping peltier_w requires electrical input and rejects both the pumped
+    # heat and that input on the hot side. In the pistol the only plausible
+    # sink is the receiver active-cooling loop, so this is conditional on an
+    # already heat-limited system -- not a free cooling artifact.
+    peltier_cop = 2.0
+    peltier_input_w = peltier_w / peltier_cop if peltier_w > 0 else 0.0
+    peltier_hot_w = peltier_w + peltier_input_w
+    passive_dT = residual_w * r_gauntlet
+    passive_hand_temp_k = PHYS["T_amb_K"] + passive_dT
     return dict(
         thickness_mm=gauntlet_t * 1000.0,
         k_w_mk=k_gauntlet,
         peltier_w=peltier_w,
+        peltier_cop=peltier_cop,
+        peltier_input_w=peltier_input_w,
+        peltier_hot_side_w=peltier_hot_w,
         hand_temp_c=hand_temp_k - 273.15,
         hand_feels_cool=dT < 5.0,
-        waste_intercepted_w=waste_w * 0.1,
-        is_thin=gauntlet_t * 1000.0 < 1.5,
-        description="thin aerogel-fabric gauntlet with Peltier micro-cooler")
+        passive_hand_temp_c=passive_hand_temp_k - 273.15,
+        hand_temp_is_conditional=True,
+        residual_heat_w=residual_w,
+        residual_frac_assumed=residual_frac,
+        waste_intercepted_w=waste_w * (1.0 - residual_frac),
+        peltier_margin_w=peltier_w - residual_w,
+        peltier_rejection_ok=False,
+        rejection_note=("30 W cold-side pumping is thermodynamically possible only if the "
+                        "receiver cooling loop accepts the ~45 W hot-side load; the loop "
+                        "is already insufficient for the reactor/shot waste"),
+        is_thin=gauntlet_t * 1000.0 < 5.0,
+        description="thin aerogel-fabric gauntlet with conditional Peltier micro-cooler")
 
 
 def blaster_oam_report():
-    """The OAM physics of the twisted photon bolt. The PhC densifier
-    imprints a topological charge l=3, creating a triple-helix bolt
-    that carries orbital angular momentum. The bolt is a TWISTED shaft
-    of light, not a straight beam -- matching the saber's blade physics
-    but in a pulsed, free-flying packet."""
+    """OAM bookkeeping for the fictional photon-bolt pulse.
+
+    A mode converter can imprint l=3 azimuthal phase winding; the optical
+    phase-surface pitch is l*lambda (micrometres), while the visible 80 rev/m
+    corkscrew in the renderer is only a macroscopic mnemonic. OAM carries
+    angular momentum but does not confine or solidify a free-space packet."""
     l = PHYS["blaster_oam_charge"]
-    twist = PHYS["blaster_oam_twist_rev_m"]
-    pitch = 1000.0 / twist if twist > 0 else 0.0
+    twist = PHYS["blaster_oam_twist_rev_m"]             # visual/macroscopic display twist only
+    visual_pitch = 1000.0 / twist if twist > 0 else 0.0
+    wl = PHYS["blaster_wavelength_nm"] * NM
+    phase_pitch_m = oam_phase_pitch_m(l, wl)
+    phase_twist_rev_m = 1.0 / phase_pitch_m if phase_pitch_m > 0 else float("inf")
     oam_per_photon = l * hbar
-    e_ph = photon_energy_j(PHYS["wavelength_nm"] * NM)
+    e_ph = photon_energy_j(wl)
     e_delivered = PHYS["blaster_shots_target"] * PHYS["fifty_bmg_energy_j"]
     n_photons = e_delivered / e_ph
     total_oam = n_photons * oam_per_photon
     tau = (total_oam / PHYS["blaster_pulse_s"]
            if PHYS["blaster_pulse_s"] > 0 else 0.0)
     oam_confinement = 1.0 + l ** 2 * 0.1
-    spot_at_range = (diffraction_divergence_spot_mm(
-        PHYS["blaster_aperture_mm"], PHYS["blaster_range_m"]) / oam_confinement)
+    # OAM changes phase/Intensity structure and carries angular momentum; it
+    # does NOT provide a proven l^2 free-space confinement factor. Keep the
+    # speculative coefficient visible but do not use it to shrink the spot.
+    spot_at_range = diffraction_divergence_spot_mm(
+        PHYS["blaster_aperture_mm"], PHYS["blaster_range_m"])
     return dict(
-        topological_charge=l, twist_rate_rev_m=twist, pitch_mm=pitch,
+        topological_charge=l, twist_rate_rev_m=twist,
+        visual_twist_rate_rev_m=twist, visual_pitch_mm=visual_pitch,
+        pitch_mm=phase_pitch_m * 1000.0,
+        optical_phase_pitch_mm=phase_pitch_m * 1000.0,
+        optical_phase_twist_rev_m=phase_twist_rev_m,
         oam_per_photon=oam_per_photon, n_photons=n_photons,
         total_oam=total_oam, torque_on_target=tau,
         oam_confinement_factor=oam_confinement,
+        oam_confines_free_space=False,
         spot_at_range_mm=spot_at_range,
         is_twisted=True,
-        description=f"l={l} OAM twisted photon bolt (triple-helix, {twist:.0f} rev/m)")
+        description=(f"l={l} OAM phase-mode pulse; {twist:.0f} rev/m is only the "
+                     f"macroscopic visual helix"))
 
 
 # the blaster's chamber/receiver insulation sleeve: the hilt's winning
@@ -9651,7 +11768,17 @@ def blaster_durability_report():
     p_shot = wall_j / cadence                              # mean wall watts
     p_waste = fus["p_waste_w"]
     p_cooling = fus["active_cooling_w"]
-    p_residual = max(0.0, p_waste + p_shot - p_cooling)    # the sleeve sees this
+    # The grip Peltier's electrical input is additional system heat. The heat
+    # it lifts out of the glove is already part of the reactor-waste total, so
+    # only the input is added here (avoiding double counting).
+    p_peltier_extra = gaul.get("peltier_input_w", 0.0)
+    p_heat_total = p_waste + p_shot + p_peltier_extra
+    # Active cooling is a heat pump, not a heat sink: it does not make joules
+    # disappear. Unless a hot-side radiator is explicitly modeled, only the
+    # vented receiver can reject heat to the environment. Use the full heat
+    # load for the conservative interior/skin transient and report the pump as
+    # redistribution capacity rather than rejection capacity.
+    p_residual = p_heat_total
 
     # ---- magazine: pellets fit in the grip column --------------------------
     n_rx = pb11_reactions_for_energy(e_shot, PHYS["blaster_conv_eff"])
@@ -9698,12 +11825,14 @@ def blaster_durability_report():
     v_chim = math.sqrt(19.62 * duct_h * dT_plume / PHYS["T_amb_K"])
     m_dot = 1.16 * vent_area * v_chim
     vent_w = m_dot * 1005.0 * dT_plume
-    rejects = (p_cooling + vent_w) >= (p_waste + p_shot)
-    # honest duty limit: the cooling + draft can remove a string's heat over
-    # a cooldown window -- the continuous-fire duty fraction is the limit
-    heat_per_string_j = (p_waste + p_shot) * string_s
-    cooldown_s = heat_per_string_j / (p_cooling + vent_w)
-    duty_frac = (p_cooling + vent_w) / (p_waste + p_shot)
+    p_rejected_w = vent_w
+    rejects = p_rejected_w >= p_heat_total
+    p_unrejected_w = max(0.0, p_heat_total - p_rejected_w)
+    # Honest duty limit: heat-pump capacity can redistribute heat but cannot be
+    # counted as environmental rejection without a hot-side radiator model.
+    heat_per_string_j = p_heat_total * string_s
+    cooldown_s = (heat_per_string_j / p_rejected_w) if p_rejected_w > 0 else float("inf")
+    duty_frac = p_rejected_w / p_heat_total if p_heat_total > 0 else 0.0
 
     # ---- service interval: wear budgets, same model as the hilt ------------
     wear = [
@@ -9741,6 +11870,7 @@ def blaster_durability_report():
     return dict(
         e_shot_j=e_shot, wall_j_per_shot=wall_j, cadence_s=cadence,
         p_shot_mean_w=p_shot, p_waste_w=p_waste, p_cooling_w=p_cooling,
+        peltier_extra_heat_w=p_peltier_extra, p_heat_total_w=p_heat_total,
         p_residual_w=p_residual,
         pellets_per_mag=pellets, fuel_ug_per_shot=fuel_ug,
         stack_mm=sum(t for _, t in stack), stack=list(stack),
@@ -9751,6 +11881,9 @@ def blaster_durability_report():
         skin_safe=skin_safe, skin_limit_k=PHYS["grip_skin_limit_k"],
         sleeve_mass_g=sleeve_mass * 1000.0,
         vent_area_mm2=vent_area * 1e6, vent_w=vent_w, chimney_v_m_s=v_chim,
+        active_pump_capacity_w=p_cooling,
+        p_rejected_w=p_rejected_w, p_unrejected_w=p_unrejected_w,
+        active_cooling_is_rejection=False,
         rejects_waste=rejects, cooldown_after_mag_s=cooldown_s,
         duty_frac=duty_frac, heat_per_string_j=heat_per_string_j,
         wear=wear, limiting=limiting,
@@ -9758,8 +11891,8 @@ def blaster_durability_report():
         hand_temp_c=gaul["hand_temp_c"],
         note=("pistol durability mirrors the hilt's upgrades: gradient "
               "Insulatrix/RTP2.0 sleeve + chimney-vented receiver + a wear "
-              "budget that, like the saber, is limited by the DPF "
-              "electrodes -- not by fuel"),
+              "budget. Active pumping is not counted as heat rejection unless "
+              "a hot-side radiator is added; sustained fire is duty-limited"),
     )
 
 
@@ -9771,26 +11904,31 @@ def print_lifetime():
     print("=" * 78)
     print("FUEL & SERVICE LIFE -- closed regenerative reactant loop")
     print("=" * 78)
-    print("  the photon engine burns Al + O2 -> Al2O3 (~31 MJ/kg). Instead of")
-    print("  disposable cartridges, the ash is CAPTURED and a solid-oxide")
-    print("  electrolysis cell (SOEC), powered by the p-B11 reactor's 900 W,")
-    print("  reduces it back to Al + O2 between uses. The reactant is a")
-    print("  WORKING MASS -- it cycles, it is not consumed.")
+    print("  the photon engine burns Al + O2 -> Al2O3 (~16.4 MJ/kg reactant mix). Instead of")
+    print("  disposable cartridges, the ash is CAPTURED and then reduced back")
+    print("  to Al + O2 by a molten-salt electrolyser in an external dock.")
+    print("  The reactant is a")
+    print("  WORKING MASS -- it cycles, it is not consumed. Dock electricity is")
+    print("  the honest input; the optional handheld fusion brick is not required.")
     print()
     print("-- REGENERATION ---------------------------------------------------")
     print(f"  reactant charge        : {fr['reactant_g']:.0f} g ({DIMS['cartridges']} regenerable cartridges)")
     print(f"  burn rate / per burn   : {fr['fuel_flow_kg_s'] * 1000:.2f} g/s, "
           f"{fr['spent_g_per_burn']:.1f} g per {fr['burn_s']:.1f} s burn")
-    print(f"  regen energy           : {fr['regen_e_j_kg'] / 1e6:.0f} MJ/kg (SOEC incl. losses; ~47.5 industrial benchmark)")
-    print(f"  regen power / rate     : {fr['p_regen_w']:.0f} W reactor electric -> "
+    print(f"  regen energy           : {fr['regen_e_j_kg'] / 1e6:.0f} MJ/kg of reactant mix "
+          "(~47.5 MJ/kg Al industrial electrolysis x 52.9 wt% Al)")
+    print(f"  regen power / rate     : {fr['p_regen_w']:.0f} W external dock -> "
           f"{fr['regen_g_s'] * 1000:.2f} mg/s")
     print(f"  regen time             : {fr['regen_s_burn']:.0f} s per burn, "
           f"{fr['regen_s_full'] / 60:.0f} min for a fully spent charge")
     print(f"  sustainable duty       : ~{fr['ignitions_per_day']:.0f} ignitions/day while regenerating")
     print(f"  loop loss              : ~{fr['cycle_loss'] * 100:.1f}% of the charge per cycle -> top-up every ~"
           f"{fr['cycles_to_topup']:.0f} ignitions")
-    print(f"  fusion fuel for the job: {fr['fus_fuel_g_per_burn'] * 1e6:.2f} ug per burn; ~1 g of p-B11 fuel lasts ~"
-          f"{fr['fus_runtime_yr']:.1f} yr")
+    print(f"  fusion fuel for baseline : {fr['fus_fuel_g_per_burn'] * 1e6:.2f} ug per burn "
+          f"(optional ASSUMED-reactor comparison: {fr['fus_fuel_g_per_burn_if_used'] * 1e6:.2f} ug)")
+    print(f"  oxidizer packaging       : {fr['oxidizer_packaging_status']}")
+    print(f"    cartridge {fr['cartridge_volume_cm3']:.1f} cm^3 vs ideal reactant minimum "
+          f"{fr['min_reactant_volume_cm3']:.1f} cm^3 (volume margin {fr['oxidizer_volume_margin']:.2f}x)")
     print(f"  {fr['refuel_note']}")
     print()
     print("-- SERVICE LIFE (wear, the real limiter) --------------------------")
@@ -9843,8 +11981,10 @@ def print_glove_fabrication():
     print("    contact vs %.0f K fins : %.0f s pain, %.0f s burn"
           % (PHYS["radiator_temp_k"], glv["t_contact_pain_s"],
              glv["t_contact_burn_s"]))
-    print("    blade flux at 10 cm    : %.2e W/m2 -> burn in %.2f s"
-          % (glv["flux_hand_w_m2"], glv["t_blade_burn_s"]))
+    print("    blade flux at %.1f cm  : %.2e W/m2 -> outer face fails in %.3f s"
+          % (glv["standoff_m"] * 100.0, glv["flux_hand_w_m2"], glv["t_blade_outer_degrade_s"]))
+    print("    diffusion-only skin time: %.1f s, but that is irrelevant after outer-face failure"
+          % glv["t_blade_skin_burn_s"])
     print("    hand side over grip    : %.0f C" % glv["hand_temp_c"])
     print("    honest note: %s" % glv["note"])
 
@@ -9893,11 +12033,11 @@ def print_hilt_classes():
         print("  %-3d %-11s %-6s | %-13s | %-7s | %s"
               % (r["cls"], r["style"], "%.1f" % r["cap_lb"], r["verdict"],
                  "%.2flb" % ev["total_lb"], cfg))
-    n_f = sum(1 for r in rows if r["feasible"])
+    n_f = sum(1 for r in rows if r.get("ok", False))
     print("  " + "-" * 74)
-    print("  %d of 13 classes have a functioning build; infeasible tiers name"
+    print("  %d of 13 classes have a mass-, thermal- AND packaging-closed build;"
           % n_f)
-    print("  the lightest physically-legal hilt instead of faking one.")
+    print("  infeasible tiers are labelled instead of faking miniaturization.")
 
     for r in rows:
         hdr = "CLASS %d -- %s (cap %.1f lb)" % (r["cls"], r["style"], r["cap_lb"])
@@ -9912,15 +12052,23 @@ def print_hilt_classes():
             print("    nothing removable is left to cut)")
             continue
         s, ev = r["spec"], r["eval"]
-        print(f"  verdict          : {ev['mode']}"
-              f"{'' if r['ok'] else '  ** RE-VERIFY FAILED **'}")
+        print(f"  verdict          : {r['verdict']}"
+              f"{'' if r['ok'] else '  ** RE-VERIFY FAILED: ' + ', '.join(r.get('failures', [])) + ' **'}")
+        pk = ev["packaging"]
+        print("  packaging        : bay %.0f%%, pommel %.0f%%, grip %.0f%% of usable volume -- %s"
+              % (pk["bay_packing_fraction"] * 100.0,
+                 pk["pommel_packing_fraction"] * 100.0,
+                 pk["grip_packing_fraction"] * 100.0,
+                 "fits" if ev["packaging_ok"] else "DOES NOT FIT"))
         if s.get("scale", 1.0) < 0.999:
             print("  miniaturized     : x%.2f linear downscale of the full engine model"
                   % s["scale"])
-            print("                     grip %.0f mm long, blade %.2f m -- a genuine scaled saber,"
-                  % (DIMS["grip_len_mm"] * s["scale"],
-                     DIMS["blade_len_m"] * s["scale"]))
-            print("                     NOT a stripped floor model")
+            if ev["packaging_ok"]:
+                print("                     grip %.0f mm long, blade %.2f m -- geometry-closed scaled saber"
+                      % (DIMS["grip_len_mm"] * s["scale"],
+                         DIMS["blade_len_m"] * s["scale"]))
+            else:
+                print("                     NOT geometry-closed: fixed wall/insulation gauges do not shrink")
         print("  shell            : %s @ %.2f mm wall"
               % (PHYS["shell_name"], s["wall_mm"]))
         print("  grip stack       : polyimide aerogel / MLI / carbon aerogel")
@@ -9936,7 +12084,7 @@ def print_hilt_classes():
                      ev["thermal_runtime_s"]))
             print("  bay skin (burn)  : %.0f K  (interior %.0f K, incidental-touch safe)"
                   % (ev["bay_skin_k"], ev["t_interior_k"]))
-            print("  fuel             : regenerable closed loop -- ash electrolysed back by the reactor (--lifetime)")
+            print("  fuel             : regenerable closed loop -- ash electrolysed at an external dock (--lifetime)")
         else:
             print("  bank             : %d Wh -> %.1f h at the %.1f W sustain draw"
                   % (s["pack_wh"], ev["sustain_runtime_h"],
@@ -9957,10 +12105,10 @@ def print_hilt_classes():
     print()
     print("  the trade the ladder exposes: the chem-engine module (crucible +")
     print("  combustor + fins + bay insulation ~ 0.25 kg) cannot shrink below a")
-    print("  real minimum, so classes 1-5 are miniaturized downscales of the full")
-    print("  engine -- genuine scaled sabers with proportionally shorter burns,")
-    print("  not stripped floor models. Above ~1.4 lb each +0.2 lb tier buys")
-    print("  buffer mass -> burn time, then the cone/glove/fusion extras.")
+    print("  real minimum. Class 1 is therefore impossible; classes 2-5 are")
+    print("  volume-closed miniaturized engineering models with proportionally")
+    print("  shorter burns, not stripped floor models. Above ~1.4 lb each +0.2 lb")
+    print("  tier buys buffer mass -> burn time, then the cone/glove/fusion extras.")
 
 
 def print_hilt():
@@ -9997,6 +12145,25 @@ def print_hilt():
           f"{'MEETS (' + format(mb['margin_g'], '+.0f') + ' g margin)' if mb['meets_target'] else 'OVER'}")
     print(f"    note: {mb['note']}")
     print()
+    print("-- VOLUMETRIC PACKAGING AUDIT (mass closure is not enough) ------------")
+    pk = hilt_packaging_report()
+    print(f"  engine-bay bore: {pk['bay_bore_cm3']:.1f} cm^3 at "
+          f"{pk['bay_inner_radius_mm']:.1f} mm inner radius")
+    for name, vol in pk["bay_items"]:
+        print(f"    {name:<34s} {vol:7.1f} cm^3")
+    print(f"    {'solid displacement total':<34s} {pk['bay_solid_cm3']:7.1f} cm^3 "
+          f"= {pk['bay_packing_fraction']*100:.0f}% of bore")
+    print(f"    rigid core envelope {pk['core_envelope_radius_mm']:.1f} mm vs bore "
+          f"{pk['bay_inner_radius_mm']:.1f} mm -> {pk['bay_radial_clearance_mm']:+.1f} mm clearance  "
+          f"({'FIT' if pk['bay_fit'] else 'DOES NOT FIT'})")
+    print(f"  pommel bore: {pk['pommel_solid_cm3']:.1f}/{pk['pommel_bore_cm3']:.1f} cm^3 "
+          f"({pk['pommel_packing_fraction']*100:.0f}%) -- cartridge rack + dock/feed hardware")
+    print(f"  grip bore:   {pk['grip_solid_cm3']:.1f}/{pk['grip_bore_cm3']:.1f} cm^3 "
+          f"({pk['grip_packing_fraction']*100:.0f}%) -- conformal energy-cell array")
+    print(f"  dense buffer: {pk['buffer_volume_cm3']:.1f} cm^3 of {PHYS['buffer_material']}; "
+          "a low-density carbon foam of the same mass could not fit")
+    print(f"  packaging verdict: {'FIT' if pk['all_fit'] else 'DOES NOT FIT'}")
+    print()
     print("-- GRIP INSULATION STACK (inside -> out, the G1-flex winner) ----------")
     for mk, tmm in spec["grip_stack"]:
         m = HILT_INS_MATS[mk]
@@ -10010,8 +12177,12 @@ def print_hilt():
     print()
     print("-- ENGINE-BAY STACK (the B1-gradient winner: refractory -> aerogel ----")
     print("   -> MLI -> carbon aerogel cold-face; each layer sees less dT) ------")
-    print(f"  bay interior after one {hyb['engine_runtime_s']:.1f} s burn: "
-          f"{hyb['t_interior_k']:.0f} K (+{hyb['dt_interior_k']:.0f} K, lumped)")
+    print(f"  emitter inner face is fixed at {hyb['t_interior_k']:.0f} K for the "
+          f"{hyb['engine_runtime_s']:.1f} s burn; the wall transient is finite-volume, not lumped")
+    print(f"  model: {hyb['engine_wall_model']}")
+    print(f"  fixed-face wall heat over the burn: {hyb['wall_heat_j']/1000:.1f} kJ "
+          f"({hyb['wall_heat_fraction_of_waste']*100:.0f}% of total waste energy; the decoupled "
+          "buffer runtime is therefore conservative screening, not a coupled combustor design)")
     for mk, t in hyb["face_temps"]:
         m = HILT_INS_MATS[mk]
         verdict = "OK" if t <= m["t_max"] else "OVER LIMIT"
@@ -10044,8 +12215,10 @@ def print_hilt():
           f"{glv['tpp_cal_cm2']:.0f} cal/cm2 ({glv['t_tpp_s']:.1f} s to burn)")
     print(f"  contact vs the {PHYS['radiator_temp_k']:.0f} K fin pack: "
           f"{glv['t_contact_pain_s']:.0f} s to pain, {glv['t_contact_burn_s']:.0f} s to burn")
-    print(f"  blade flux at the {glv['standoff_m'] * 100:.0f} cm standoff: "
-          f"{glv['flux_hand_w_m2']:.3e} W/m2 -> burn in {glv['t_blade_burn_s']:.2f} s")
+    print(f"  finite-line blade-flux upper envelope at {glv['standoff_m'] * 100:.1f} cm closest approach: "
+          f"{glv['flux_hand_w_m2']:.3e} W/m2 -> outer face fails in {glv['t_blade_outer_degrade_s']:.4f} s")
+    print(f"  extrapolated diffusion-only skin time {glv['t_blade_skin_burn_s']:.1f} s is not physically usable "
+          "once the reflective face has failed")
     print(f"  hand side over the grip: {glv['hand_temp_c']:.0f} C")
     print(f"  honest note: {glv['note']}")
     print()
@@ -10069,11 +12242,12 @@ def print_hilt():
     sl = service_lifetime_report()
     print(f"  reactant {fr['reactant_g']:.0f} g burns at {fr['fuel_flow_kg_s'] * 1000:.2f} g/s -> "
           f"{fr['spent_g_per_burn']:.1f} g converted to Al2O3 per {fr['burn_s']:.1f} s burn")
-    print(f"  SOEC regenerator ({fr['p_regen_w']:.0f} W from the p-B11 reactor): "
+    print(f"  dock electrolyser ({fr['p_regen_w']:.0f} W external dock, baseline): "
           f"{fr['regen_s_burn']:.0f} s per burn, {fr['regen_s_full'] / 60:.0f} min for a fully spent charge")
+    print(f"  source: {fr['regeneration_source']}")
     print(f"  {fr['refuel_note']}")
-    print(f"  fusion fuel for the loop: {fr['fus_fuel_g_per_burn'] * 1e6:.2f} ug per burn (~1 g lasts ~"
-          f"{fr['fus_runtime_yr']:.1f} yr)")
+    print(f"  fusion fuel for the baseline loop: {fr['fus_fuel_g_per_burn'] * 1e6:.2f} ug per burn "
+          f"(optional what-if comparison: {fr['fus_fuel_g_per_burn_if_used'] * 1e6:.2f} ug)")
     print(f"  service interval (wear, not fuel): {sl['limiting']['part']} ~"
           f"{sl['ignitions_to_service']:.0f} ignitions")
     print(f"    -> {sl['service_years'][1]:.1f} yr at 1/day, "
@@ -10082,8 +12256,295 @@ def print_hilt():
 
 
 # =============================================================================
-# SECTION 8 -- SELFTEST / CONSOLE FEASIBILITY REPORT / LEGACY CHARTS / MAIN
+# SECTION 8 -- SELFTEST / STRESS TEST / CONSOLE REPORTS / LEGACY CHARTS / MAIN
 # =============================================================================
+
+def stress_test(samples=3000, seed=20261231):
+    """Deterministic property/invariant sweep over the physics engine.
+
+    ``--selftest`` is an integration test: it proves the reports, geometry and
+    UI paths build. This is the complementary *background runner*: thousands of
+    sampled physical inputs check algebraic inverses, conservation relations,
+    positivity/finiteness and the new correctness fixes. It intentionally stays
+    out of pygame so it is fast enough to run very large sweeps in CI.
+    """
+    rng = random.Random(seed)
+    checks = 0
+    failures = []
+
+    def check(label, cond):
+        nonlocal checks
+        checks += 1
+        if not cond and len(failures) < 40:
+            failures.append(label)
+
+    def finite_tree(x):
+        if isinstance(x, bool) or x is None or isinstance(x, str):
+            return True
+        if isinstance(x, (int, float, np.integer, np.floating)):
+            return math.isfinite(float(x))
+        if isinstance(x, dict):
+            return all(finite_tree(v) for v in x.values())
+        if isinstance(x, (list, tuple)):
+            return all(finite_tree(v) for v in x)
+        return True
+
+    def close(a, b, rel=1e-8, abs_=0.0):
+        return math.isfinite(a) and math.isfinite(b) and abs(a - b) <= abs_ + rel * max(abs(a), abs(b))
+
+    for i in range(samples):
+        wl = 10.0 ** rng.uniform(-9.0, -6.0)
+        temp = rng.uniform(300.0, 20000.0)
+        mass = 10.0 ** rng.uniform(-38.0, -28.0)
+        power = 10.0 ** rng.uniform(-3.0, 5.0)
+        diameter = 10.0 ** rng.uniform(-4.0, -1.0)
+        length = rng.uniform(0.2, 1.2)
+        eta = rng.uniform(0.05, 0.9)
+        refl = rng.uniform(0.50, 0.999999)
+        n_g = 10.0 ** rng.uniform(0.0, 5.0)
+        density = 10.0 ** rng.uniform(15.0, 24.0)
+        area = 10.0 ** rng.uniform(-12.0, -4.0)
+        hold = 10.0 ** rng.uniform(-9.0, 4.0)
+        od = rng.uniform(10.0, 1000.0)
+        force = rng.uniform(0.1, 1000.0)
+        current = rng.uniform(10.0, 10000.0)
+        radius = rng.uniform(0.002, 0.05)
+        energy = rng.uniform(1.0, 1.0e5)
+        mat = MATERIALS[rng.choice(MATERIAL_KEYS)]
+
+        check("photon energy", finite_tree(photon_energy_j(wl)) and photon_energy_j(wl) > 0)
+        check("BEC density", finite_tree(critical_density_bec(temp, mass))
+              and critical_density_bec(temp, mass) > 0)
+        avg_i, peak_i = gaussian_focus_intensity(power, diameter)
+        check("Gaussian focus inverse", finite_tree((avg_i, peak_i)) and close(peak_i, 2.0 * avg_i))
+        check("column intensity", finite_tree(column_intensity(power, diameter))
+              and column_intensity(power, diameter) > 0)
+        check("blackbody loss", blackbody_radiative_power(temp, area, 0.9, 300.0) >= 0.0
+              and planck_spectral_exitance_w_m2_m(temp, wl) >= 0.0
+              and 0.0 <= blackbody_band_fraction(temp, wl, wl * 1e-4) < 1.0)
+        check("cylinder area", cylinder_surface_area(length, diameter) > math.pi * diameter * length - 1e-15)
+        check("chemical flow/runtime", chem_fuel_flow_kg_s(power, eta, 3.0e7) > 0
+              and reactant_runtime_s(0.1, chem_fuel_flow_kg_s(power, eta, 3.0e7)) > 0)
+        check("cavity chain", cavity_finesse(refl) > 0
+              and cavity_photon_lifetime_s(length, refl) > 0
+              and cavity_dump_peak_power_w(cavity_dump_energy_j(power, hold), hold / 10.0) > 0)
+        check("MLI/radiator", 0 < mli_effective_emissivity(10, 0.03) < 1.0
+              and radiator_dissipation_w(area, temp, 300.0, 0.9, 10.0) >= 0.0)
+        check("blade budget", blade_power_budget(length, diameter, temp, 0.8)[0] >= 0.0)
+        check("slow light", slow_light_group_velocity(n_g) <= c
+              and effective_photon_mass_kg(wl, n_g) > 0)
+        mu = interaction_chemical_potential_j(rng.uniform(0.01, 10.0))
+        check("bound-fluid chain", fluid_speed_of_sound(mu, mass) >= 0.0
+              and healing_length_m(mu, mass) > 0.0
+              and fluid_bulk_modulus_pa(mu, density) > 0.0
+              and binding_temperature_ceiling_k(mu) > 0.0)
+        check("mechanical response", lateral_load_shear_stress_pa(force, diameter) > 0.0
+              and deborah_number(healing_time_s(mu), 0.1) > 0.0
+              and compression_restoring_pressure_pa(mu * density, 0.1) > 0.0)
+        target_ng = rng.uniform(2.0, 200.0)
+        a_target = phc_lattice_for_group_index(target_ng)
+        check("PhC inverse", close(phc_group_index(phc_bandedge_detuning(a_target)), target_ng, 2e-8)
+              and phc_backscatter_loss_db_m(target_ng) > 0.0)
+        v_eit = eit_min_group_velocity_m_s(length, 1.0 / hold, od)
+        v_res = residual_group_velocity_m_s(v_eit, rng.uniform(30.0, 100.0))
+        check("EIT/extinction", 0.0 < v_res <= v_eit
+              and eit_transparency_bandwidth_hz(optical_depth=od) > 0.0)
+        v_piston = piston_front_velocity_m_s(power / photon_energy_j(wl), density, area)
+        check("piston inverse", close(piston_flux_for_front_speed(v_piston, density, area),
+                                    power / photon_energy_j(wl), 1e-7)
+              and photon_gas_pressure_pa(density, wl) > 0.0)
+        check("beam optics", self_focusing_critical_power_w(1.5, 1e-20, wl) > 0.0
+              and rayleigh_range_m(diameter, 1.0, wl) > 0.0
+              and resonant_cross_section_m2(wl) > 0.0
+              and seed_density_for_od_m3(od, length, wl) > 0.0)
+        check("thermal kinetics", thermal_speed_m_s(temp, 23.0) > 0.0
+              and convective_mixing_time_s(radius, temp, 23.0) > 0.0
+              and column_refill_mass_kg(length, diameter, density, 23.0) >= 0.0)
+        u_ab, qc_ab, qcd_ab, qn_ab, ev_ab = cut_recession_velocity_m_s(mat, temp, radius)
+        check("ablation chain", finite_tree((
+            volumetric_ablation_energy_j_m3(mat),
+            plasma_contact_flux_w_m2(temp, mat["refl"], plasma_emissivity=1.0),
+            conduction_loss_flux_w_m2(mat, radius),
+            (u_ab, qc_ab, qcd_ab, qn_ab, ev_ab)))
+              and (u_ab <= 0.0 or close(qn_ab, u_ab * ev_ab, 1e-8)))
+        check("EM confinement", ampere_force_per_length_n_m(current, current, radius) > 0.0
+              and current_for_clash_a(force, length, radius) > 0.0
+              and z_pinch_surface_field_t(current, radius) > 0.0
+              and magnetic_pressure_pa(z_pinch_surface_field_t(current, radius)) > 0.0)
+        n_ph = photon_number_density_m3(power / area, wl)
+        check("photon density inverse", close(beam_intensity_for_density(n_ph, wl), power / area, 1e-7)
+              and radiation_pressure_pa(power / area, 1.0) > 0.0)
+        i_solid = current_for_solid_pct(100.0, radius)
+        check("solid-percent inverse", close(
+            solid_pct(magnetic_pressure_pa(z_pinch_surface_field_t(i_solid, radius))), 100.0, 1e-8))
+        check("plasma system", bennett_pinch_current_a(density, radius, temp) > 0.0
+              and arc_column_power_w(current, length, 1000.0) > 0.0
+              and alfven_speed_m_s(1.0, density, 14.5) > 0.0
+              and mhd_growth_rate_hz(1.0e6, radius) > 0.0
+              and chemical_primary_runtime_s(power, 1.0, 3.0e7, eta) > 0.0
+              and blade_radiant_flux_w_m2(power, length, 0.5, 0.7) > 0.0)
+        n_rx = pb11_reactions_for_energy(energy, eta)
+        check("p-B11 chain", n_rx > 0.0 and pb11_fuel_mass_kg(n_rx) > 0.0
+              and pulse_peak_power_w(energy, 1e-9) > 0.0
+              and focal_fluence_j_cm2(energy, 3.0) > 0.0
+              and diffraction_divergence_spot_mm(50.8, 30.0) > 0.0
+              and photon_recoil_ns(energy) > 0.0)
+        check("blackbody colour", all(0 <= ch <= 255 for ch in blackbody_rgb(temp)))
+
+    # --- fixed edge cases that must stay stable -----------------------------
+    check("BEC zero-temperature edge", critical_density_bec(0.0, 1e-34) == float("inf"))
+    check("zero-power runtimes", supercap_runtime_hours(10.0, 0.0) == float("inf")
+          and reactant_runtime_s(1.0, 0.0) == float("inf")
+          and thermally_limited_runtime_s(1.0, 0.0) == float("inf"))
+    check("piston zero-area edge", piston_front_velocity_m_s(1.0, 1.0, 0.0) == float("inf"))
+    check("dump zero-open edge", cavity_dump_peak_power_w(1.0, 0.0) == float("inf"))
+    check("dark-state clamp", dark_state_mixing_angle_deg(2.0 * c)[0] <= 90.0)
+    check("p-B11 edge", pb11_reactions_for_energy(0.0, 0.4) == 0.0
+          and pb11_reactions_for_energy(1.0, 0.0) == float("inf"))
+    check("Planck underflow/zero edges are correct limits",
+          planck_spectral_exitance_w_m2_m(1e-300, 800e-9) == 0.0
+          and planck_spectral_exitance_w_m2_m(0.0, 800e-9) == 0.0)
+    check("blackbody extreme temperatures saturate instead of crashing",
+          math.isfinite(blackbody_band_fraction(1e300, 800e-9, 1e-9))
+          and blackbody_band_fraction(1e300, 800e-9, 1e-9) == 0.0
+          and math.isinf(blade_power_budget(0.8, 0.03, 1e300, 0.8)[0]))
+    check("zero/negative conversion efficiency means infinite fuel flow",
+          chem_fuel_flow_kg_s(285.0, 0.0, 16.4e6) == float("inf"))
+    check("group-index zero is the infinite-velocity limit",
+          slow_light_group_velocity(0.0) == float("inf"))
+    check("lossless cavity limits are infinite finesse/lifetime",
+          cavity_finesse(1.0) == float("inf")
+          and cavity_photon_lifetime_s(0.1, 1.0) == float("inf"))
+
+    def raises_value_error(fn, *args):
+        try:
+            fn(*args)
+            return False
+        except ValueError:
+            return True
+        except Exception:
+            return False
+
+    check("unphysical inputs raise clean validation errors",
+          raises_value_error(cavity_finesse, -0.5)
+          and raises_value_error(cavity_finesse, 1.5)
+          and raises_value_error(cavity_photon_lifetime_s, 0.1, 0.0)
+          and raises_value_error(cavity_photon_lifetime_s, 0.1, 1.5)
+          and raises_value_error(air_breakdown_band_w_m2, float("inf"))
+          and raises_value_error(planck_spectral_exitance_w_m2_m, float("inf"), 800e-9))
+
+    # --- report-level regression checks -------------------------------------
+    fr = full_feasibility_report()
+    check("chemical engine spectral bookkeeping", close(
+        fr["p_chem_w"], fr["p_blackbody_w"] * fr["pump_to_coherent_eff"], 1e-10)
+        and fr["direct_cavity_blackbody_fraction"] < 1e-8
+        and close(fr["waste_heat_w"], fr["p_chem_input_w"] - fr["p_chem_w"], 1e-10)
+        and fr["coherent_source_status"].startswith("FRONTIER"))
+    check("blade-vs-source shortfalls are quantified against every input stage",
+          close(fr["blade_vs_chem_coherent_shortfall"], fr["blade_p_rad_w"] / fr["p_chem_w"], 1e-10)
+          and close(fr["blade_vs_blackbody_shortfall"], fr["blade_p_rad_w"] / fr["p_blackbody_w"], 1e-10)
+          and fr["blade_vs_blackbody_shortfall"] > 1.0)
+    oam = oam_binding_synch_report()
+    check("OAM units fixed", close(oam["blade_total_twist_rad"],
+                                   oam["twist_rate_rad_m"] * DIMS["blade_len_m"])
+          and oam["phasefront_rate_hz"] > 1e9
+          and not oam["mechanical_phase_tracking_possible"])
+    sb = superheated_blade_report()
+    check("superheated sustain is physics-derived", finite_tree(sb)
+          and close(sb["energy_stored_j"], sb["u_energy_density_j_m3"] * sb["blade_volume_m3"])
+          and sb["power_sufficient"] == (sb["p_available_w"] >= sb["p_sustain_required_w"]))
+    fus = micro_fusion_reactor_report()
+    check("fusion honestly tagged assumed", fus["technology_status"].startswith("ASSUMED")
+          and not fus["net_energy_demonstrated"])
+    pk = hilt_packaging_report()
+    check("hilt packaging volume closure", finite_tree(pk) and pk["all_fit"]
+          and pk["bay_packing_fraction"] <= 0.85
+          and pk["bay_solid_cm3"] < pk["bay_bore_cm3"])
+    glv = thermal_glove_report()
+    check("glove model self-consistent", finite_tree(glv) and len(glv["plies"]) == 4
+          and close(glv["t_total_mm"], sum(p[1] for p in glv["plies"]), 1e-10)
+          and glv["mass_kg"] > 0.0 and glv["t_contact_burn_s"] > 0.0
+          and glv["t_blade_burn_s"] < 1.0)
+    bg = blaster_gauntlet_report()
+    check("blaster gauntlet heat split", finite_tree(bg) and bg["is_thin"]
+          and bg["waste_intercepted_w"] + bg["residual_heat_w"] > 0.0
+          and bg["peltier_margin_w"] > 0.0)
+    check("blaster gauntlet cooling is conditional and passive case is explicitly unsafe",
+          bg["hand_temp_is_conditional"] and not bg["peltier_rejection_ok"]
+          and bg["passive_hand_temp_c"] > 100.0)
+    bl = blaster_report()
+    check("blaster report finite + honest", finite_tree(bl)
+          and any(s in ("WALL", "FICTION", "ASSUMED") for _, s, _ in bl["functions"]))
+    obc = optimize_binding_chain(iters=400, seed=99)
+    check("binding-chain optimizer respects the energy floor and honesty flags",
+          finite_tree(obc["best"]) and obc["n_feasible"] >= 1
+          and obc["best"]["e_stored_j"] >= obc["nominal_e_stored_j"]
+          and obc["best"]["drift_m"] >= 0.0
+          and obc["pressure_is_not_shear_strength"]
+          and not obc["demonstrated_hardware"])
+    obcol = optimize_blade_column(iters=2000, seed=5)
+    check("blade-column optimizer honours the cold-state-prep timing gate",
+          finite_tree(obcol) and obcol["n_feasible"] >= 1
+          and obcol["best"]["v_duty_m_s"] > 0.0
+          and obcol["best"]["cold_state_prep_s"] < 0.1 / obcol["best"]["fusion_hz"]
+          and obcol["frontier_timing_arithmetic_only"]
+          and not obcol["demonstrated_hardware"])
+    fabr = hilt_fabrication_report()
+    check("fabrication report reconciles with the live mass/packaging budgets",
+          finite_tree(fabr) and len(fabr["shells"]) == 4 and len(fabr["walls"]) >= 3
+          and close(fabr["total_kg"], hilt_mass_budget()["total_kg"], 1e-12)
+          and all(any(tag in w[1] for tag in ("WALL", "FRONTIER", "ASSUMED"))
+                  for w in fabr["walls"]))
+    check("fabrication report carries the BOM and the blaster companion section",
+          len(fabr["bom"]["lines"]) >= 10 and len(fabr["blaster"]) == 5
+          and all(p["evidence"] for p in fabr["blaster"].values()))
+    try:
+        import tempfile, xml.dom.minidom as _minidom
+        with tempfile.TemporaryDirectory() as _td:
+            _bp = export_blueprint_svg(os.path.join(_td, "bp.svg"))
+            _bb = export_blaster_blueprint_svg(os.path.join(_td, "bl.svg"))
+            _gb = export_glove_blueprint_svg(os.path.join(_td, "gl.svg"))
+            for _f in (_bp, _bb, _gb):
+                _minidom.parse(_f)
+            _txt = open(_bp, encoding="utf-8").read()
+        check("blueprint SVG exports produce valid XML with live dims",
+              "OAL" in _txt and "BILL OF MATERIALS" in _txt)
+    except Exception as ex:
+        check(f"blueprint SVG export raised {ex!r}", False)
+    snap = regression_snapshot()
+    check("regression snapshot flattens every report + constants cleanly",
+          len(snap) > 1500 and snap["phys.wavelength_nm"] == PHYS["wavelength_nm"]
+          and snap["dims.head_len_mm"] == DIMS["head_len_mm"]
+          and snap["geometry.n_parts"] > 0
+          and close(snap["hilt_mass.total_kg"], hilt_mass_budget()["total_kg"], 1e-12))
+    cutr = cutting_report("mild steel", thickness_mm=20.0)
+    check("cutting removal power is volumetrically consistent", close(
+        cutr["removal_power_w"],
+        cutr["recession_mm_s"] / 1000.0 * cutr["e_v_j_m3"] * cutr["removal_area_m2"], 1e-8)
+        and close(cutr["removal_area_m2"],
+                  DIMS["blade_d_mm"] * MM * 20.0 * MM, 1e-12))
+    parts_a, z_a, blade_r_a = build_hilt()
+    span_a = _parts_z_span(parts_a)
+    parts_mini, z_mini, blade_r_mini = build_hilt_class(1)
+    parts_b, z_b, blade_r_b = build_hilt()
+    check("cached hilt clones are independent", z_a == z_b and blade_r_a == blade_r_b
+          and close(_parts_z_span(parts_b), span_a)
+          and z_mini < z_a and blade_r_mini < blade_r_a
+          and all(pa is not pb for pa, pb in zip(parts_a, parts_b)))
+
+    print("=" * 70)
+    print(f"LS.py STRESS TEST -- {checks} checks ({samples} sampled cases + fixed/report checks)")
+    if failures:
+        for label in failures:
+            print(f"  [FAIL] {label}")
+        print("STRESS TEST FAILED")
+        print("=" * 70)
+        return False
+    print("  [PASS] every sampled invariant held")
+    print("STRESS TEST PASSED")
+    print("=" * 70)
+    return True
+
 
 def selftest():
     """Headless build + physics + one offscreen render per scene. No display
@@ -10115,11 +12576,11 @@ def selftest():
         for entry in HILT_CLASSES:
             cp, cz, cr = build_hilt_class(entry["cls"])
             cls_keys[entry["cls"]] = {p.key for p in cp}
-            check(f"class {entry['cls']} '{entry['style']}' hilt models to real geometry",
+            check(f"class {entry['cls']} '{entry['style']}' hilt builds finite scaled visual geometry",
                   len(cp) > 0 and cz > 0 and cr > 0)
         p1, z1, _ = build_hilt_class(1)
         p13, z13, _ = build_hilt_class(13)
-        check("class scaling is real miniaturisation (class 1 = 42% of the flagship)",
+        check("class geometry scaling is applied (class 1 visual study = 42% of the flagship)",
               abs(z1 / z13 - 0.42) < 1e-9 and z1 < z13)
         check("class hardware flags gate real parts (fusion + cone + gauntlet only where fitted)",
               "fusion_reactor" in cls_keys[13] and "fusion_reactor" not in cls_keys[1]
@@ -10166,8 +12627,10 @@ def selftest():
               rpt["fuel_flow_kg_s"] > 0 and rpt["chem_runtime_s"] > 0 and rpt["cavity_finesse"] > 1.0)
         check("cavity-dump energy respects conservation (dump < total chemical energy over burn)",
               rpt["cavity_dump_energy_j"] < rpt["p_chem_w"] * rpt["chem_runtime_s"])
-        check("cavity-dump peak intensity clears the air-breakdown band (can reionize the full column)",
-              rpt["dump_reionizes_full_column"])
+        check("correct SI air-breakdown units expose full-column reionization as impossible",
+              not rpt["dump_reionizes_full_column"] and rpt["dump_ratio_to_threshold"] < 1.0)
+        check("length-weighted slow-light correction leaves even the optimistic focal scale sub-millimetre",
+              rpt["breakdown_spot_d_mm"] < 1.0 and not rpt["dump_reionizes_seed_filament"])
         check("average pulsed power stays <= continuous chem input (energy conservation over many pulses)",
               rpt["cavity_dump_energy_j"] * rpt["rep_rate_hz"] <= rpt["p_chem_w"] * 1.0001)
         check("pulsed average power is still far below the blade's continuous radiative need (honest: bursts, not sustain)",
@@ -10241,10 +12704,11 @@ def selftest():
               r["contained"] and r["barrier_over_mu"] > 10.0)
         check("the held density is set by the LOWER of the two ceilings (barrier vs. dopant)",
               r["n_held_m3"] == min(r["n_spill_m3"], r["n_store_cap_m3"]))
-        check("held density lands inside the project's 1e20-1e25 m^-3 'solid light' band",
-              r["in_solid_band"])
-        check("the held column reaches a genuinely solid-feeling pressure (>10 kPa, Z-pinch class)",
-              r["gas_pressure_pa"] > 1.0e4 and r["solid_pct_buffer"] > 100.0)
+        check("held density lands inside the target-density band without implying solidity",
+              r["density_in_target_band"] and r["density_band_does_not_imply_solid"])
+        check("pressure is explicitly an energy-density reference, not shear strength or solidity",
+              r["gas_pressure_pa"] > 0.0 and r["pressure_is_not_shear_strength"]
+              and not r["solidness_metric_physical"] and r["static_shear_strength_pa"] == 0.0)
         # --- the PISTON -------------------------------------------------------
         check("piston equation is pure photon-number conservation (v_front scales linearly with flux)",
               abs(piston_front_velocity_m_s(2.0 * r["flux_pump_per_s"], r["n_held_m3"], r["mode_area_m2"])
@@ -10316,13 +12780,13 @@ def selftest():
               "(2 pi L / (sqrt(OD) * extinction) -- duration is free)",
               z["drift_is_hold_independent"]
               and abs(z["drift_demo_m"] - z["drift_best_m"]) / z["drift_best_m"] < 1e-9)
-        # --- the floor that ends the question ---------------------------------
-        check("host-ion zero-point spread is picometre-scale (the real resolution limit on 'stationary')",
-              1e-13 < z["zero_point_m"] < 1e-10)
-        check("the residual drift lands FAR below that floor -> stationary beyond measurable meaning",
-              z["below_zero_point_floor"] and z["floor_margin"] > 100.0
-              and z["storage_is_stationary"])
-        check("the piston has its own quantum floor (one photon per hold) and it is sub-nanometre",
+        # --- zero-point vibration is a reference scale, not a position floor ----
+        check("host-ion zero-point reference is picometre-scale but explicitly not a spin-wave position floor",
+              1e-13 < z["zero_point_m"] < 1e-10 and z["zero_point_is_not_position_floor"])
+        check("conditional drift is tiny versus the store, but not demonstrated in one material",
+              z["below_host_zero_point_reference"] and z["host_zero_point_ratio"] > 100.0
+              and z["storage_stationary_conditional"] and not z["storage_stationary_demonstrated"])
+        check("the piston one-photon-per-hold reference rate is sub-nanometre per hold",
               0.0 < z["v_piston_floor_m_s"] < 1e-10 and z["piston_advance_pm"] < 1000.0)
     except Exception as ex:
         check(f"zero_velocity_report() raised {ex!r}", False)
@@ -10381,8 +12845,10 @@ def selftest():
         check("ROUTE A: the hot phase really does blow the column apart (so re-seeding is required, "
               "not optional)",
               dc["blowout_m"] > DIMS["blade_len_m"])
-        check("ROUTE A: but the resupply is negligible (micrograms per hour) -> the route is viable",
-              dc["resupply_negligible"] and dc["refill_ug_hr"] < 1000.0 and dc["route_a_works"])
+        check("ROUTE A: heated atoms cannot rethermalise in place, so only cold re-injection can close the arithmetic",
+              dc["resupply_negligible"] and dc["refill_ug_hr"] < 1000.0
+              and not dc["collisional_recovery_possible"] and dc["cold_injection_fast_enough"]
+              and dc["route_a_arithmetic_possible"])
         check("ROUTE B: convective mixing destroys a concentric cold core in well under one cycle",
               (not dc["route_b_works"]) and dc["mix_frac_of_cycle"] < 1e-3)
         check("mixing time scales linearly with the gap and inversely with thermal speed",
@@ -10390,9 +12856,9 @@ def selftest():
                   / convective_mixing_time_s(1e-3, 7500.0, 87.0) - 2.0) < 1e-9)
         check("thermal speed scales as sqrt(T/m) (real kinetic theory)",
               abs(thermal_speed_m_s(1200.0, 87.0) / thermal_speed_m_s(300.0, 87.0) - 2.0) < 1e-9)
-        check("hold AND cut is achievable -- via TIME separation, not space "
-              "(the last wall is a duty cycle, not an impossibility)",
-              dc["hold_and_cut_possible"] and dc["route_a_works"] and not dc["route_b_works"])
+        check("hold AND cut is at most frontier arithmetic: TIME closes on paper, SPACE fails, nothing is demonstrated",
+              dc["route_a_arithmetic_possible"] and (not dc["route_b_works"])
+              and (not dc["route_a_demonstrated"]) and (not dc["hold_and_cut_possible"]))
     except Exception as ex:
         check(f"duty_cycle_blade_report() raised {ex!r}", False)
 
@@ -10402,10 +12868,12 @@ def selftest():
               len(rows) >= 14)
         check("every audited clause names a real, callable function that computes it",
               all(any(hasattr(sys.modules[__name__], nm.strip())
-                      for nm in fn.split("/")) for _, _, fn, _, _ in rows))
-        gaps = [row[0] for row in rows if not row[4]]
-        check(f"REQUIREMENT COVERAGE: no gaps left in the brief "
-              f"({len(rows) - len(gaps)}/{len(rows)} met)", not gaps)
+                      for nm in row[2].split("/")) for row in rows))
+        check("every audited clause carries an explicit evidence status",
+              all(len(row) >= 6 and row[5] for row in rows))
+        walls = [row for row in rows if str(row[5]).startswith("WALL")]
+        check("REQUIREMENT COVERAGE: all clauses traced, with hard walls disclosed",
+              len(rows) >= 14 and len(walls) >= 1)
     except Exception as ex:
         check(f"requirement_audit() raised {ex!r}", False)
 
@@ -10413,8 +12881,8 @@ def selftest():
         b = photon_binding_report()
         finite = all(math.isfinite(v) for v in b.values() if isinstance(v, float))
         check("photon_binding_report() all-finite", finite)
-        check("slowing light raises effective photon mass (m grows with group index)",
-              b["m_eff_kg"] > (photon_energy_j(PHYS["wavelength_nm"] * NM) / c ** 2) * 0.99)
+        check("polariton mass is an explicitly assumed curvature scale, not falsely derived from group index",
+              b["m_eff_kg"] == PHYS["m_eff_kg"] and "ASSUMED" in b["m_eff_status"])
         check("Rydberg blockade radius is microscopic (~10 um class, ultracold-only)",
               1.0 < b["rydberg_blockade_um"] < 100.0)
         check("bound-photon bulk modulus is >1e9x softer than steel (honest: barely a 'hold')",
@@ -10461,23 +12929,26 @@ def selftest():
               abs(i100 / i50 - math.sqrt(2.0)) < 1e-6)
         check("design current confines the plasma (Z-pinch/Bennett self-confinement is real)",
               eng["self_confined"] and eng["i_design_a"] > eng["i_bennett_a"])
-        check("Z-pinch magnetic 'stiffness' vastly exceeds the photon fluid (engineering-around works)",
+        check("local Z-pinch magnetic pressure vastly exceeds the photon fluid (not rigid shear)",
               eng["stiffness_gain"] > 100.0)
         check("real clash force is delivered at a plausible (kA-class, not absurd) current",
               1000.0 < eng["i_design_a"] < 20000.0)
         check("the arc-power price is real and large (MW-class): a cost, honestly reported",
               eng["p_arc_w"] > 1e6)
-        # self-contained power now finished (was PARTIAL) -- with honest physics
+        # self-contained power is only a scaling study: runtime arithmetic is positive,
+        # but the stated pack mass alone is far outside the handheld mass target.
         pw = eng["power"]
-        check("self-contained: idle current stays ABOVE the Bennett confinement current (stays lit)",
+        check("idle-current arithmetic stays above the Bennett confinement current",
               eng["i_design_a"] * PHYS["idle_current_frac"] > eng["i_bennett_a"])
-        check("self-contained: an in-hilt pack gives a usable ignite-for-a-fight window (>=5 s)",
-              pw["self_contained"] and pw["hilt_glow_s"] >= 5.0)
-        check("scorecard is mostly PASS (self-contained finished): no fabricated success",
-              eng["n_pass"] >= 6)
-        # lethality: it is a WEAPON by design (kept intentionally lethal)
+        check("power-pack contradiction is explicit: multi-kilogram pack cannot fit a 3 lb hilt",
+              PHYS["hilt_pack_mass_kg"] * 2.20462 > 3.0 and pw["hilt_glow_s"] > 0.0)
+        check("scorecard refuses fabricated success: no buildable-today PASS, with PARTIAL/FRONTIER hazards explicit",
+              eng["n_pass"] == 0 and eng["n_partial"] >= 2
+              and any(s == "FRONTIER" for _, s, _ in eng["functions"])
+              and any(s == "HAZARD" for _, s, _ in eng["functions"]))
+        # lethality: hazard consequence if such a device existed; not a build target
         leth = eng["lethality"]
-        check("it is a WEAPON by design: cuts flesh instantly and stores >> a lethal dose",
+        check("hazard audit quantifies lethality without treating the concept as buildable",
               leth["flesh_recession_mm_s"] > 10.0 and leth["lethal_margin"] > 100.0)
         # the REAL 'solid light' (photonic Mott insulator) -- honest wall
         mott = eng["mott"]
@@ -10485,24 +12956,26 @@ def selftest():
               mott["is_solid"] and mott["demo_temp_k"] < 1.0)
         check("a warm metre solid-light blade is astronomically far (huge temperature gap) -- honest wall",
               mott["temp_gap"] > 1e4)
-        # 'solid light' REDEFINED as a dense photon gas -- a real, computable metric
-        check("dense-beam photon density lands in the specified 1e20..1e25 /m^3 target band",
-              1e20 <= eng["photon_density_m3"] <= 1e25)
-        check("photon density and radiation pressure are self-consistent (n = (1+R) P_rad / E_photon)",
-              abs(eng["photon_density_m3"] - (eng["rad_pressure_pa"] / (1 + 1.0))
-                  / photon_energy_j(500 * NM)) / eng["photon_density_m3"] < 1e-6)
-        check("effective solid-like stiffness is magnetic-pressure-dominated (kPa class, real 'hold')",
-              eng["eff_stiffness_pa"] > 1000.0 and eng["p_mag_pa"] > eng["rad_pressure_pa"])
-        check("'solid %' is a substantial, honest fraction (dense beam behaves solid-LIKE, not rigid)",
-              20.0 < eng["solid_percent"] < 500.0)
-        # OPTIMISATION: the blade is upgraded to reach the target solid %
+        # Photon/plasma density is now a thermal-radiation reference, not a false axial beam.
+        check("thermal-equilibrium photon density is below the project's dense-beam target (honest wall)",
+              0.0 < eng["photon_density_m3"] < 1e20
+              and eng["photon_density_is_blackbody_reference"])
+        check("arc electrical power is explicitly not treated as axial optical intensity",
+              eng["beam_power_is_not_axial_optical_intensity"])
+        check("magnetic pressure dominates the tactile-pressure reference but supplies no shear strength",
+              eng["pressure_reference_pa"] > 1000.0 and eng["p_mag_pa"] > eng["rad_pressure_pa"]
+              and eng["pressure_is_not_shear_strength"] and eng["static_shear_strength_pa"] == 0.0)
+        check("legacy solid-percent is only a pressure reference, not a physical solidity metric",
+              0.0 < eng["solid_percent"] < 500.0 and not eng["optimised"])
+        # sensitivity audit: pressure/current arithmetic is priced, not treated as an upgrade.
         opt = optimize_saber()
-        check("optimize_saber() reaches at least the target solid % (the upgrade works)",
-              opt["solid_pct"] >= PHYS["target_solid_pct"] - 0.5)
-        check("the optimised design current drives BOTH solid% and a stronger clash (>= nominal)",
+        check("saber sensitivity audit reports finite power/current/runtime arithmetic",
+              opt["i_opt_a"] > 0.0 and opt["p_arc_w"] > 1e6 and opt["runtime_s"] > 0.0)
+        check("Ampere-force arithmetic clears its own force target only as a plasma scaling sensitivity",
               eng["clash_force_opt_n"] >= PHYS["clash_force_target_n"])
-        check("optimisation keeps the self-contained runtime above the constraint (honest trade held)",
-              opt["meets_runtime"] and opt["runtime_s"] >= PHYS["min_runtime_s"])
+        check("runtime arithmetic remains positive while the multi-kilogram pack contradiction stands",
+              opt["runtime_s"] >= PHYS["min_runtime_s"]
+              and PHYS["hilt_pack_mass_kg"] * 2.20462 > 3.0)
     except Exception as ex:
         check(f"engineered_saber_report() raised {ex!r}", False)
     # -- hybrid hilt: materials, mass budget, cone, glove, fuel, ladder ----
@@ -10518,6 +12991,13 @@ def selftest():
                   hc["fwd_fraction"], hc["cone_skin_k"])))
         check("hilt mass budget meets the 3.0 lb spec (live-computed, every part priced)",
               mb["total_kg"] <= PHYS["hilt_mass_target_kg"])
+        pk = hilt_packaging_report()
+        check("hilt packaging audit: engine bay, pommel and grip volumes all close",
+              pk["all_fit"] and pk["bay_packing_fraction"] <= 0.85
+              and pk["buffer_volume_cm3"] > 0.0)
+        check("thermal-buffer material choice is volume-consistent (dense ceramic, not impossible foam)",
+              PHYS["buffer_density_kg_m3"] >= 3000.0
+              and pk["buffer_volume_cm3"] < pk["bay_bore_cm3"] * 0.65)
         check("grip skin stays under the ISO-13732 bare-hand limit (holdable)",
               hyb["grip_skin_k"] <= PHYS["grip_skin_limit_k"])
         check("bay skin stays incidental-touch-safe through a whole burn",
@@ -10538,15 +13018,21 @@ def selftest():
               glv["t_contact_burn_s"] > 5.0)
         check("glove hand-side temperature stays bare-hand safe over the grip",
               glv["hand_temp_k"] <= PHYS["grip_skin_limit_k"])
+        gt = gauntlet_thermal_report()
+        check("glove active-cooling audit rejects the unconstrained 50 W Peltier artifact",
+              not gt["peltier_rejection_ok"] and PHYS["gauntlet_active_cooling_w"] == 0.0)
+        check("glove is honest about sub-second closest-geometry blade-flux protection",
+              glv["t_blade_burn_s"] < 1.0 and glv["standoff_m"] < 0.1)
         fr = fuel_regeneration_report()
         sl = service_lifetime_report()
-        check("fuel regeneration: SOEC regen covers a full burn's reactant in minutes",
+        check("fuel regeneration: dock regen covers a full burn's reactant in minutes",
               fr["regen_g_s"] > 0.0 and fr["regen_s_burn"] < 3600.0
               and fr["regen_s_full"] < 3600.0)
         check("closed fuel loop: top-up interval exceeds 500 ignitions (near no refuel)",
               fr["cycles_to_topup"] >= 500.0)
-        check("fusion fuel for regeneration is negligible (ug-scale per burn)",
-              fr["fus_fuel_g_per_burn"] < 0.001)
+        check("baseline regeneration is dock-powered and consumes no fusion fuel",
+              fr["fus_fuel_g_per_burn"] == 0.0
+              and fr["regeneration_source"].startswith("external dock"))
         check("service-life report: every wear part has a finite, positive budget",
               all(w["ignitions"] > 0 and math.isfinite(w["ignitions"])
                   for w in sl["wear"]))
@@ -10563,20 +13049,22 @@ def selftest():
         check("13-class weight ladder returns all classes, caps 0.4..2.8 lb in 0.2 lb steps",
               len(lad) == 13
               and [r["cap_lb"] for r in lad] == [round(0.4 + 0.2 * i, 1) for i in range(13)])
-        check("every feasible class winner sits inside its own cap AND the 3.0 lb ceiling",
-              all(r["eval"]["total_kg"] <= r["cap_lb"] / 2.20462 + 1e-9
+        passing = [r for r in lad if r.get("ok")]
+        check("every passing class winner sits inside its own cap AND the 3.0 lb ceiling",
+              len(passing) == 12
+              and all(r["eval"]["total_kg"] <= r["cap_lb"] / 2.20462 + 1e-9
                   and r["eval"]["total_kg"] <= PHYS["hilt_mass_target_kg"]
-                  for r in lad if r["feasible"]))
-        check("every feasible class is bare-hand safe and holds the bending margin",
+                  for r in passing))
+        check("every passing class is bare-hand safe, bend-safe, and packaging-closed",
               all(r["eval"]["bare_hand_safe"] and r["eval"]["struct_ok"]
-                  for r in lad if r["feasible"]))
-        check("no engine class violates a bay layer service temperature",
-              all(not r["eval"]["layer_violations"] for r in lad if r["feasible"]))
-        check("all 13 classes now carry a functioning build (mini classes are scaled, not gutted)",
-              all(r["feasible"] for r in lad))
-        check("classes 1-5 are miniaturized DOWN-SCALES of the full engine model (scale<1, engine on)",
+                  and r["eval"]["packaging_ok"] for r in passing))
+        check("no passing engine class violates a bay layer service temperature",
+              all(not r["eval"]["layer_violations"] for r in passing))
+        check("class 1 is honestly infeasible rather than miniaturized by fiat",
+              lad[0]["spec"] is None and lad[0]["verdict"] == "INFEASIBLE")
+        check("classes 2-5 are miniaturized DOWN-SCALES of the full engine model (scale<1, engine on)",
               all(r["eval"]["mode"] == "MINI ENGINE" and 0.0 < r["spec"]["scale"] < 1.0
-                  for r in lad[:5]))
+                  for r in lad[1:5]))
         check("classes 6-13 are full-scale engine builds",
               all(r["spec"]["scale"] == 1.0 and r["eval"]["mode"] == "FULL ENGINE"
                   for r in lad[5:]))
@@ -10585,9 +13073,9 @@ def selftest():
                   for r in lad if not r["feasible"]))
         check("no sustain-only class masquerades as a full-engine build",
               all(r["verdict"] == "SUSTAIN-ONLY" for r in lad
-                  if r["feasible"] and not r["spec"]["engine"]))
-        check("miniaturized classes keep honest positive burn times (fuel scales s^3)",
-              all(r["eval"]["engine_runtime_s"] > 0.0 for r in lad[:5]))
+                  if r.get("ok") and not r["spec"]["engine"]))
+        check("miniaturized classes keep honest positive burn times (fuel endurance scales ~s)",
+              all(r["eval"]["engine_runtime_s"] > 0.0 for r in lad[1:5]))
         hkeys = {p.key for p in hilt_parts}
         check("hilt model physically contains the cone, bay insulation band, and the glove",
               {"bay_insulation", "heat_cone", "gauntlet"} <= hkeys)
@@ -10606,22 +13094,23 @@ def selftest():
               abs(bl["e_delivered_j"] - 36000.0) < 1.0)
         check("p-B11 ideal fuel is a sub-microgram speck (matches the real reaction energetics)",
               0.3 < bl["fuel_ideal_ug"] < 1.0)
-        check("focal fluence vastly exceeds the metal ablation threshold (real .50-cal-class damage)",
+        check("conditional focal-fluence arithmetic exceeds the metal ablation threshold if the impossible source existed",
               bl["ablation_margin"] > 1000.0)
-        check("a 2-inch aperture keeps the beam tight over tens of metres (diffraction is small)",
+        check("ideal diffraction lower bound stays tight over tens of metres (real atmosphere is worse)",
               bl["stays_tight"])
         check("the 'photon bolt' recoil is negligible vs a bullet's (honest: it is light, not a slug)",
               bl["recoil_ns"] / 15.0 < 1e-3)
         check("handheld p-B11 fusion is honestly flagged as the true wall (not fabricated)",
               any(s == "WALL" for _, s, _ in bl["functions"]))
-        # OPTIMISATION / UPGRADE of the gun
+        # safety/feasibility audit of the gun simulation (no destructive optimisation)
         ob = optimize_blaster()
-        check("optimize_blaster() gives a real damage efficiency (kJ delivered per ug of fuel)",
-              ob["kj_per_ug"] > 0 and math.isfinite(ob["kj_per_ug"]))
-        check("a bigger p-B11 charge scales the shot linearly (charge size sets the energy)",
-              abs(ob["big_energy_kj"] / (bl["e_delivered_j"] / 1000.0) - ob["big_shots"]
-                  * PHYS["fifty_bmg_energy_j"] / bl["e_delivered_j"]) < 1e-6)
-        check("optimize_blaster() carries the durability verdicts (the hilt's upgrades)",
+        check("blaster audit keeps energy-per-fuel bookkeeping finite without destructive optimisation",
+              ob["kj_per_ug"] > 0 and math.isfinite(ob["kj_per_ug"])
+              and ob["no_destructive_optimization"] and ob["conditional_arithmetic_only"])
+        check("blaster audit exposes the positive heat-rejection deficit",
+              ob["heat_rejection_deficit_w"] > 0.0
+              and ob["heat_total_w"] > ob["environmental_rejection_w"])
+        check("blaster audit carries the durability verdicts (the hilt's upgrades)",
               ob["dur_shots_to_service"] > 0 and isinstance(ob["dur_skin_safe"], bool))
         # the hilt's durability upgrades applied to the pistol
         bd = bl["durability"]
@@ -10629,8 +13118,9 @@ def selftest():
               all(math.isfinite(v) for v in
                   (bd["skin_k"], bd["t_interior_k"], bd["vent_w"], bd["p_residual_w"],
                    bd["sleeve_mass_g"], bd["shots_to_service"])))
-        check("blaster receiver skin stays touch-safe through a full magazine string",
-              bd["skin_safe"] and bd["skin_k"] <= PHYS["grip_skin_limit_k"])
+        check("blaster active pumping is not counted as heat rejection, exposing the touch-safety wall",
+              (not bd["skin_safe"]) and bd["skin_k"] > PHYS["grip_skin_limit_k"]
+              and not bd["active_cooling_is_rejection"])
         check("no blaster sleeve ply exceeds its service temperature",
               not bd["layer_violations"])
         check("blaster chimney draft is real and positive (stack-effect, not asserted)",
@@ -10652,31 +13142,37 @@ def selftest():
         check("full_system_report() all-finite", finite)
         check("all six barriers are addressed, each with an honesty tag (nothing left blank)",
               sysr["n_total"] == 6 and all(s for _, s, _ in sysr["barriers"]))
-        check("exactly 2 barriers are SOLVED with buildable-today physics; the rest stay FRONTIER/PARTIAL/DROPPED",
-              sysr["n_real"] == 2 and sysr["n_frontier"] == 3)
+        check("no system barrier is falsely labelled buildable-today SOLVED",
+              sysr["n_real"] == 0 and sysr["n_frontier"] == 4
+              and any(s == "WALL" for _, s, _ in sysr["barriers"])
+              and not any(s == "REDEFINED" for _, s, _ in sysr["barriers"]))
         # Barrier 2: the honest inequality is that the arc IS unstable (gamma>0) and
         # the workaround only works because the assumed feedback beats it with margin
-        check("Barrier 2: the free-air arc is genuinely MHD-unstable (growth rate is positive, MHz-class)",
+        check("Barrier 2: the free-air arc is genuinely MHD-unstable (growth rate is positive, fast)",
               sysr["gamma_hz"] > 1e5)
         check("Barrier 2: assumed GHz feedback beats the growth rate with a real margin (>10x) -- stabilisable IN PRINCIPLE",
               sysr["stab_margin"] > 10.0
               and abs(sysr["stab_margin"] - PHYS["feedback_bandwidth_hz"] / sysr["gamma_hz"]) < 1e-6)
-        # Barrier 3: chemical primary genuinely beats a battery, and the bigger pack lasts longer
-        check("Barrier 3: chemical primary gives a usable self-contained window and the backpack outlasts the hilt",
-              sysr["hilt_chem_s"] >= 5.0 and sysr["pack_chem_s"] > sysr["hilt_chem_s"])
+        # Barrier 3: the corrected Al+O2 mixture exposes the marginal runtime;
+        # the backpack lasts longer, but the nominal hilt does not clear 5 s.
+        check("Barrier 3: chemical primary is honestly PARTIAL (nominal hilt falls short, backpack outlasts it)",
+              sysr["hilt_chem_s"] < PHYS["min_runtime_s"]
+              and sysr["pack_chem_s"] > sysr["hilt_chem_s"])
         # Barrier 5: mitigated, NOT eliminated -- residual blade flux still dwarfs sunlight (honest)
         check("Barrier 5: residual blade heat at the hand is mitigated but still many suns (honest, not eliminated)",
               sysr["radiant_suns"] > 1.0 and sysr["radiant_flux_w_m2"] > 1360.0)
-        # Barrier 1: the density route is real but power-prohibitive vs the magnetic route (why we redefine)
-        check("Barrier 1: the pure-density 'solid light' route is power-prohibitive (MW-class), so the magnetic route wins",
-              sysr["dense_beam_power_w"] > 1e6 and sysr["dense_p_rad_pa"] > 0.0)
-        # optimiser: finds a feasible regime (confined + stabilisable + self-contained) that beats target
+        # Barrier 1: density is power-prohibitive and pressure is not rigidity.
+        check("Barrier 1: the pure-density 'solid light' route is power-prohibitive and remains non-rigid",
+              sysr["dense_beam_power_w"] > 1e6 and sysr["dense_p_rad_pa"] > 0.0
+              and sysr["barriers"][0][1] == "WALL")
+        # scan: finds a low-power regime inside only its toy confinement/stability/runtime constraints
         opt = optimize_system(iters=4000)
-        check("optimize_system() discovers a FEASIBLE regime (confined, stab-margin>=10, self-contained>=min runtime)",
+        check("optimize_system() finds a candidate satisfying only its sampled confinement/stability/runtime constraints",
               opt["solid_pct"] > 0.0 and opt["stab_margin"] >= 10.0
               and opt["runtime_s"] >= PHYS["min_runtime_s"])
-        check("the discovered regime clears the target solid % (the '10M-agent' search actually improves it)",
-              opt["solid_pct"] >= PHYS["target_solid_pct"] - 0.5)
+        check("the scan minimises arc power and explicitly does not claim solid hardware",
+              opt.get("objective", "").startswith("minimise arc power")
+              and opt.get("pressure_reference_not_solidity") and not opt.get("demonstrated_hardware"))
     except Exception as ex:
         check(f"full_system_report()/optimize_system() raised {ex!r}", False)
 
@@ -10786,6 +13282,29 @@ def selftest():
             assert app.hilt_cls == 0, "full cycle must wrap back to the flagship"
             assert len(app.hilt_parts) == ref_parts, "flagship rebuild must restore 33 parts"
             assert len(seen_lengths) >= 3, "class builds must produce different true-scale lengths"
+            # camera/interaction primitives: orbit/pan/zoom/explode/section/
+            # selection and extreme zoom must all render without error
+            r = app.renderers["hilt"]
+            _surf = pygame.Surface((640, 480)); _rect = pygame.Rect(0, 0, 640, 480)
+            _font = pygame.font.SysFont("monospace", 12)
+            r.orbit(50, -30); r.orbit(-200, 10, fine=True)
+            r.pan_by(10, -20); r.pan_by(-5, 5, fine=True)
+            r.zoom_at(0.9, (320, 240), _rect); r.zoom_at(1.3, (320, 240), _rect)
+            r.exploded = True
+            for _ in range(20):
+                r.tick(0.05)
+            r.render(_surf, _rect, True, _font, mouse_pos=(320, 240))
+            r.section = True
+            r.render(_surf, _rect, True, _font, mouse_pos=(320, 240))
+            r.section = False; r.exploded = False
+            r.hovered = 0; r.selected = 2
+            assert r.active_part() is r.parts[2]
+            r.dist = 0.05 * r.scale; r.render(_surf, _rect, True, _font)
+            r.dist = 20.0 * r.scale; r.render(_surf, _rect, True, _font)
+            r.el = 10.0; r.orbit(0, 0)
+            assert abs(r.el) <= 1.55, "elevation clamp must hold"
+            r.render(_surf, _rect, False, _font, extra_parts=r.parts[:3], fast=True)
+            r.reset_view()
             app._cycle_hilt_class(-1)
             app._draw()
             assert app.hilt_cls == len(HILT_CLASSES), "back-step wraps to the heaviest class"
@@ -10835,47 +13354,71 @@ def print_feasibility():
     print("=" * 78)
     print("LIGHTSABER ENGINEERING -- HONEST FEASIBILITY REPORT (all numbers computed live)")
     print("=" * 78)
-    print(f"\n-- LASER --")
+    print("\n-- LASER --")
     print(f"  {PHYS['wavelength_nm']:.0f} nm, photon energy = {rpt['e_photon_j']:.3e} J")
     print(f"  focused peak intensity @ {PHYS['beam_waist_um']:.0f} um waist = {rpt['i_focus_peak']:.3e} W/m^2")
-    print(f"  real air-breakdown band: ~1e9-1e11 W/m^2  ->  "
+    print(f"  real ns air-breakdown band: ~{rpt['air_breakdown_lo_w_m2']:.0e}-"
+          f"{rpt['air_breakdown_hi_w_m2']:.0e} W/m^2 "
+          f"({rpt['air_breakdown_lo_w_m2']/1e4:.0e}-{rpt['air_breakdown_hi_w_m2']/1e4:.0e} W/cm^2) ->  "
           f"{'BELOW' if rpt['focus_below_threshold'] else 'within/above'} threshold "
-          f"({rpt['focus_ratio_to_threshold']:.2f}x lower bound)")
-    print(f"\n-- PLASMA COLUMN (same laser power spread over the full blade aperture) --")
+          f"({rpt['focus_ratio_to_threshold']:.2e}x lower bound)")
+    print("\n-- PLASMA COLUMN (same laser power spread over the full blade aperture) --")
     print(f"  I_column = {rpt['i_column']:.3e} W/m^2  ->  {rpt['column_ratio_to_threshold']:.2e}x the threshold")
-    print(f"  CONCLUSION: a {PHYS['laser_power_w']:.0f} W diode cannot sustain ionization across a "
-          f"{DIMS['blade_d_mm']:.0f} mm column; it can only ignite a focused spot.")
-    print(f"\n-- THERMAL (glowing channel radiative loss) --")
+    print(f"  CONCLUSION: a {PHYS['laser_power_w']:.0f} W diode is below even focused-spot "
+          f"breakdown in clean air; it cannot initiate or sustain an unseeded plasma column.")
+    print("\n-- THERMAL (blackbody upper-bound radiative loss) --")
     print(f"  {DIMS['blade_len_m']*100:.0f} cm x {DIMS['blade_d_mm']:.0f} mm @ {PHYS['plasma_temp_K']:.0f} K "
-          f"radiates {rpt['blade_p_rad_w']:.3e} W")
+          f"radiates at most {rpt['blade_p_rad_w']:.3e} W if optically thick")
     print(f"  available laser electrical draw: {rpt['e_sus_w']:.1f} W  ->  shortfall {rpt['power_shortfall']:.2e}x")
     print(f"  laser-side may rise +{rpt['dT_stack_k']:.1f} K above ambient while the grip stays AT ambient")
     print(f"  (N={DIMS['mli_layers']}-shield MLI eps_eff={rpt['mli_eps_eff']:.2e}: implies {rpt['dT_mli_grip_k']:.2e} K "
           f"at grip temps -- irrelevant here, radiation ~T^3; MLI matters at the engine bay, not this leak)")
-    print(f"\n-- POWER BUDGET (practical, supercap/battery config) --")
-    print(f"  {PHYS['supercap_energy_wh']:.0f} Wh bank / {rpt['e_sus_w']:.1f} W sustain draw = "
+    print("\n-- POWER BUDGET (photonic control laser, Li-ion energy bank) --")
+    print(f"  {PHYS['energy_bank_wh']:.0f} Wh bank / {rpt['e_sus_w']:.1f} W sustain draw = "
           f"{rpt['runtime_h']:.1f} hours runtime")
-    print(f"\n-- INTERNAL CHEM PHOTON ENGINE (lives in the hilt's engine bay, no nuclear component) --")
-    print(f"  combustor blackbody emission @ {PHYS['chem_chamber_temp_k']:.0f} K: {rpt['p_chem_w']:.3e} W")
+    print("\n-- INTERNAL CHEM PHOTON ENGINE (chemical engine; fusion is only an optional ASSUMED what-if) --")
+    print(f"  combustor blackbody emission @ {PHYS['chem_chamber_temp_k']:.0f} K: {rpt['p_blackbody_w']:.3e} W broadband")
+    print(f"  direct passive coupling to one cavity linewidth: only "
+          f"{rpt['direct_cavity_blackbody_fraction']:.2e} of it "
+          f"({rpt['direct_cavity_coupled_w']:.2e} W) -- a blackbody cannot feed this cavity directly")
+    print(f"  modelled pumped-gain conversion at {rpt['pump_to_coherent_eff']*100:.1f}%: "
+          f"{rpt['p_chem_w']:.2f} W coherent 800 nm input (optimistic active stage)")
+    print(f"  [FRONTIER] {rpt['coherent_source_status']}")
+    print(f"  [FRONTIER] {rpt['combustion_feed_status']}")
+    print(f"  [WALL] {rpt['crucible_chemical_status']}")
     print(f"  fuel flow {rpt['fuel_flow_kg_s']*1000:.2f} g/s  ->  "
           f"{DIMS['cartridges']}x{DIMS['cartridge_mass_g']:.0f} g cartridges give {rpt['chem_runtime_s']:.1f} s burn time")
     print(f"  cavity finesse {rpt['cavity_finesse']:.0f}, intrinsic lifetime {rpt['cavity_tau_intrinsic_s']*1e6:.2f} us,")
-    print(f"    slow-light (x{PHYS['slow_light_factor']:.0f}) tau_eff = {rpt['cavity_tau_eff_s']*1000:.2f} ms")
-    print(f"  cavity-dump energy E=P_chem*tau_eff = {rpt['cavity_dump_energy_j']:.2f} J  ->  "
+    print(f"  [OPTIMISTIC] {rpt['cavity_roundtrip_status']}")
+    print(f"    inline slow-light n_g x{PHYS['slow_light_factor']:.0f} over "
+          f"{rpt['slow_light_fill_fraction']*100:.2f}% of the path -> effective x{rpt['slow_light_effective_factor']:.2f}, "
+          f"tau_eff = {rpt['cavity_tau_eff_s']*1000:.2f} ms")
+    print(f"  cavity-dump energy E=P_chem*tau_eff*(1-exp(-{rpt['charge_lifetimes']:.1f})) "
+          f"= {rpt['cavity_dump_energy_j']:.2f} J at {rpt['charge_fill_fraction']*100:.0f}% fill  ->  "
           f"peak power {rpt['cavity_dump_peak_power_w']:.3e} W (real: cavity-dump/Q-switch physics,")
-    print(f"    NOT 'parametric amplification from chaotic bouncing' -- that needs an active gain medium)")
-    print(f"  dump column intensity {rpt['dump_column_intensity_w_m2']:.3e} W/m^2 vs 1e9-1e11 breakdown band  ->  "
-          f"{'REIONIZES the full column' if rpt['dump_reionizes_full_column'] else 'still too weak'}")
+    print("    NOT 'parametric amplification from chaotic bouncing' -- that needs an active gain medium)")
+    print(f"  dump column intensity {rpt['dump_column_intensity_w_m2']:.3e} W/m^2 vs "
+          f"{rpt['air_breakdown_lo_w_m2']:.0e}-{rpt['air_breakdown_hi_w_m2']:.0e} W/m^2 ns-air band  ->  "
+          f"{'REIONIZES the full column' if rpt['dump_reionizes_full_column'] else 'cannot reionize the full column'}")
+    print(f"  at best it reaches breakdown over only ~{rpt['breakdown_spot_d_mm']:.2f} mm "
+          f"at the optimistic lower edge -- not even a robust millimetre seed, let alone a blade aperture")
     print(f"  repetition rate {rpt['rep_rate_hz']:.1f} Hz vs {PHYS['human_flicker_fusion_hz']:.0f} Hz eye-fusion  ->  "
           f"{'reads as steady glow' if rpt['appears_continuous'] else 'reads as a visible strobe'}")
+    print(f"  blade upper-bound loss vs modelled coherent input {rpt['p_chem_w']:.0f} W: "
+          f"{rpt['blade_vs_chem_coherent_shortfall']:.1e}x short; even 100% of the raw blackbody "
+          f"{rpt['p_blackbody_w']:.3e} W is {rpt['blade_vs_blackbody_shortfall']:.1e}x short")
     print(f"  CONCLUSION: cannot replace the blade's continuous radiative loss (still {rpt['power_shortfall']:.1e}x"
-          f" short), but CAN periodically re-ionize the full column -- a real, honest, useful contribution.")
-    print(f"\n-- ENGINE HEAT REJECTION (HfC crucible + MLI + heat pipes + radiator + buffer) --")
-    print(f"  waste heat {rpt['waste_heat_w']:.3e} W ({(1-PHYS['chem_eta_photon'])*100:.0f}% of "
-          f"{rpt['p_chem_input_w']:.3e} W chemical input, eta_photon={PHYS['chem_eta_photon']*100:.0f}%)")
-    print(f"  heat pipes capture {PHYS['heat_pipe_capture_frac']*100:.0f}% -> {rpt['captured_w']:.3e} W to radiator "
-          f"(area {rpt['radiator_area_m2']*1e4:.1f} cm^2, capacity {rpt['radiator_capacity_w']:.1f} W)")
-    print(f"  + fusion-powered active cooling: {rpt.get('fusion_active_cooling_w', 0):.0f} W (Peltier arrays)")
+          f" short) and cannot reionize the full column either. It is not a self-sustaining blade engine.")
+    print("\n-- ENGINE HEAT REJECTION (HfC crucible + MLI + heat pipes + radiator + buffer) --")
+    print(f"  waste heat {rpt['waste_heat_w']:.3e} W ({(1-rpt['chem_eta_overall'])*100:.1f}% of "
+          f"{rpt['p_chem_input_w']:.3e} W chemical input, coherent eta={rpt['chem_eta_overall']*100:.2f}%)")
+    print(f"  heat-pipe capture goal {rpt['captured_goal_w']:.3e} W, but optimistic transport capacity "
+          f"is only {rpt['heat_pipe_capacity_w']:.0f} W ({rpt['heat_pipe_capture_effective_frac']*100:.1f}% "
+          f"effective capture); radiator area {rpt['radiator_area_m2']*1e4:.1f} cm^2 rejects "
+          f"{rpt['radiator_capacity_w']:.1f} W")
+    print(f"  [FRONTIER] {rpt['heat_pipe_status']}")
+    print(f"  + baseline fusion-assisted active cooling: {rpt.get('fusion_active_cooling_w', 0):.0f} W "
+          f"(optional ASSUMED what-if would be {rpt.get('fusion_active_cooling_optional_w', 0):.0f} W)")
     print(f"  shortfall {rpt['net_to_buffer_w']:.3e} W -> {PHYS['buffer_mass_kg']*1000:.0f}g thermal buffer gives "
           f"{rpt['thermal_runtime_s']:.2f} s before its {PHYS['buffer_delta_t_max_k']:.0f} K safety margin is spent")
     print(f"  REAL engine runtime = min(fuel {rpt['chem_runtime_s']:.1f}s, thermal {rpt['thermal_runtime_s']:.2f}s) "
@@ -10885,21 +13428,28 @@ def print_feasibility():
 
     _mb = hilt_mass_budget()
     _hyb = hilt_hybrid_stack_report()
-    print(f"\n-- HYBRID HILT (materials swept over Insulatrix/CeramicCement/RTP2.0) --")
+    print("\n-- HYBRID HILT (materials swept over Insulatrix/CeramicCement/RTP2.0) --")
     print(f"  total mass {_mb['total_kg']:.3f} kg = {_mb['total_lb']:.2f} lb "
           f"({'MEETS' if _mb['meets_target'] else 'OVER'} the 3.0 lb spec, "
           f"{_mb['margin_g']:+.0f} g margin)")
     print(f"  grip skin {_hyb['grip_skin_c']:.1f} C "
           f"({'bare-hand safe' if _hyb['bare_hand_safe'] else 'TOO HOT'}), bay skin "
           f"{_hyb['bay_skin_c']:.0f} C during a burn")
+    _pk = hilt_packaging_report()
+    print(f"  packaging: bay {_pk['bay_solid_cm3']:.1f}/{_pk['bay_bore_cm3']:.1f} cm^3 "
+          f"({_pk['bay_packing_fraction']*100:.0f}% solid displacement), pommel "
+          f"{_pk['pommel_packing_fraction']*100:.0f}%, grip {_pk['grip_packing_fraction']*100:.0f}%  ->  "
+          f"{'FIT' if _pk['all_fit'] else 'DOES NOT FIT'}")
+    print(f"  dense {PHYS['buffer_material']} buffer occupies {_pk['buffer_volume_cm3']:.1f} cm^3; "
+          "the prior carbon-foam concept was volume-impossible")
     print("  full detail: python3 LS.py --hilt")
-    print(f"\n-- ASPIRATIONAL 'SOLID BEAM' POLARITON SUPERSOLID (not implemented in the build) --")
+    print("\n-- ASPIRATIONAL 'SOLID BEAM' POLARITON SUPERSOLID (not implemented in the build) --")
     print(f"  target density {PHYS['n_target_m3']:.2e} m^-3 @ {PHYS['T_beam_target_K']:.0f} K")
     print(f"  BEC critical density at that temperature: {rpt['n_c_solid']:.3e} m^-3")
     print(f"  target/critical ratio: {rpt['ratio_solid']:.2e}x  ->  far beyond any demonstrated polariton system")
 
     b = photon_binding_report()
-    print(f"\n-- PHOTON BINDING: can slowed light be bound into a solid mass? (SECTION 4b) --")
+    print("\n-- PHOTON BINDING: can slowed light be bound into a solid mass? (SECTION 4b) --")
     print(f"  1) slow light -> mass:  m = (E_photon/c^2)*n_g, n_g={b['n_group']:.0f}  ->  "
           f"v_g={b['v_g_frac_c']*100:.1f}% c, m_eff={b['m_eff_kg']:.2e} kg")
     print(f"  2) interaction:  Rydberg-EIT blockade r_b={b['rydberg_blockade_um']:.0f} um "
@@ -10910,8 +13460,8 @@ def print_feasibility():
     print(f"     a {PHYS['compression_strain']*100:.0f}% squeeze pushes back only {b['spring_force_n']*1000:.2f} mN over the blade face")
     print(f"  4) HOLDING RESISTANCE:  below the Landau critical velocity (v_c={b['v_crit_m_s']/1000:.0f} km/s) a")
     print(f"     {b['swing_speed_m_s']:.0f} m/s swing slips through FRICTIONLESS; Deborah De={b['deborah']:.1e} << 1")
-    print(f"     -> it flows like a fluid on a strike timescale (it cannot hit or be hit)")
-    print(f"  5) THE PARRY needs static shear = crystalline order:  a superfluid's is ZERO; even an")
+    print("     -> it flows like a fluid on a strike timescale (it cannot hit or be hit)")
+    print("  5) THE PARRY needs static shear = crystalline order:  a superfluid's is ZERO; even an")
     print(f"     optimistic supersolid (period {b['supersolid_period_um']:.1f} um) is off by {1/b['shear_margin']:.1e}x vs the")
     print(f"     {PHYS['lateral_load_n']:.0f} N block ({b['tau_required_pa']/1e3:.0f} kPa) -> CANNOT parry")
     print(f"  6) and binding needs k_B T < mu:  T_max={b['t_ceiling_k']:.0f} K (cryogenic); the 7500 K "
@@ -10936,9 +13486,12 @@ def print_feasibility():
 def legacy_report():
     """Legacy static matplotlib charts for the ASPIRATIONAL solid-beam physics
     (kept from the original LS.py for continuity). Lazy-imports matplotlib and
-    scipy.integrate so the interactive viewer never needs them."""
+    scipy.integrate so the interactive viewer never needs them. Always uses a
+    non-interactive backend and writes a PNG, so --report cannot block CI or a
+    headless session waiting for a GUI window."""
+    import matplotlib
+    matplotlib.use("Agg", force=True)
     import matplotlib.pyplot as plt
-    from scipy.integrate import solve_ivp
 
     L, r = 1.067, 0.025
     V_beam = math.pi * r ** 2 * L
@@ -10951,23 +13504,27 @@ def legacy_report():
     N_total = n_target * V_beam
     E_photon = photon_energy_j(PHYS["wavelength_nm"] * NM)
     photon_rate_formation = N_total / (3.0 * eta_coupling)
-    laser_power_formation = photon_rate_formation * E_photon / eta_laser
+    laser_power_formation_ideal = photon_rate_formation * E_photon / eta_laser
     loss_rate = N_total / tau_eff
     sustain_elec = (loss_rate * E_photon) / (eta_laser * eta_coupling)
     n_c = critical_density_bec(T_beam, m_eff)
 
-    def rate_eq(t, N, R_pump, tau):
-        return R_pump - N / tau
-
+    # dN/dt = R_pump - N/tau is a linear first-order ODE with the exact
+    # solution below. Using an explicit stiff integrator here wastes minutes
+    # (tau is microseconds) and was what made the legacy report hang.
     R_pump = N_total / (tau_eff * (1 - math.exp(-3.0 / tau_eff)))
-    sol = solve_ivp(rate_eq, [0, 3.0], [0], args=(R_pump, tau_eff), method="RK45", rtol=1e-6)
+    laser_power_formation = R_pump * E_photon / (eta_laser * eta_coupling)
+    sol_t = np.linspace(0.0, 3.0, 1200)
+    sol_n = R_pump * tau_eff * (1.0 - np.exp(-sol_t / tau_eff))
 
     print(f"Total polaritons: {N_total:.2e} | n_c@{T_beam:.0f}K: {n_c:.2e} | "
-          f"formation power: {laser_power_formation:.1f} W | sustain: {sustain_elec:.1f} W")
+          f"formation power: {laser_power_formation:.3e} W loss-aware "
+          f"({laser_power_formation_ideal:.1f} W ideal no-loss floor) | "
+          f"sustain: {sustain_elec:.3e} W")
 
     plt.figure(figsize=(12, 8))
     plt.subplot(2, 2, 1)
-    plt.plot(sol.t, sol.y[0] / 1e18, "b-")
+    plt.plot(sol_t, sol_n / 1e18, "b-")
     plt.xlabel("Time (s)"); plt.ylabel("N (1e18)"); plt.title("Aspirational Formation Dynamics"); plt.grid(True)
 
     plt.subplot(2, 2, 2)
@@ -10979,8 +13536,10 @@ def legacy_report():
     plt.title("BEC Critical Density vs T"); plt.legend(); plt.grid(True)
 
     plt.subplot(2, 2, 3)
-    plt.bar(["Formation", "Sustain"], [laser_power_formation, sustain_elec], color=["blue", "orange"])
-    plt.ylabel("Power (W)"); plt.title("Aspirational Power Requirements"); plt.grid(True)
+    plt.bar(["Formation\n(loss-aware)", "Sustain"], [laser_power_formation, sustain_elec],
+            color=["blue", "orange"])
+    plt.ylabel("Power (W)"); plt.yscale("log")
+    plt.title("Aspirational Power Requirements"); plt.grid(True)
 
     plt.subplot(2, 2, 4)
     plt.text(0.05, 0.6,
@@ -10989,7 +13548,11 @@ def legacy_report():
               f"See --feasibility for the buildable-device numbers.", fontsize=10)
     plt.axis("off"); plt.title("Summary")
     plt.tight_layout()
-    plt.show()
+    os.makedirs("export", exist_ok=True)
+    out_png = os.path.abspath(os.path.join("export", "legacy_report.png"))
+    plt.savefig(out_png, dpi=160, bbox_inches="tight")
+    plt.close()
+    print(f"legacy chart written to {out_png}")
 
 
 def print_buffer():
@@ -11007,8 +13570,8 @@ def print_buffer():
     print("  band structure is written in u = a/lambda, so the band edge sits at")
     print(f"    a_stop = u_edge * lambda0 = {PHYS['phc_u_edge']:.2f} * "
           f"{PHYS['wavelength_nm']:.0f} nm = {r['a_stop_nm']:.2f} nm")
-    print(f"  detuning below the LOCAL edge:  delta(z) = u_edge*lambda0/a(z) - 1")
-    print(f"  quadratic band edge:            n_g = coeff/sqrt(delta)")
+    print("  detuning below the LOCAL edge:  delta(z) = u_edge*lambda0/a(z) - 1")
+    print("  quadratic band edge:            n_g = coeff/sqrt(delta)")
     print(f"  CHIRP:  a  {r['a_in_nm']:.3f} nm  ->  {r['a_out_nm']:.3f} nm      "
           f"(total {r['chirp_total_nm']:.3f} nm)")
     print(f"          over {r['taper_len_um']:.2f} um = {r['taper_periods']:.0f} periods  "
@@ -11025,7 +13588,7 @@ def print_buffer():
           f"-> n_g <= {r['n_g_adiabatic']:.1f}")
     print(f"    disorder backscatter alpha(n_g) = alpha_ref (n_g/n_ref)^2          "
           f"-> n_g <= {r['n_g_disorder']:.1f}")
-    print(f"      (alpha ~ n_g^2 is measured: Hughes/Ramunno/Young/Sipe, PRL 94, 033903, 2005)")
+    print("      (alpha ~ n_g^2 is measured: Hughes/Ramunno/Young/Sipe, PRL 94, 033903, 2005)")
     print(f"    crossing point -> L = {r['taper_len_um']:.2f} um, n_g = {r['n_g_max']:.1f}, "
           f"cost {r['taper_loss_db']:.1f} dB, A = {r['adiabaticity']:.2f}")
     print(f"  [STAGE] the crystal ALONE does not reach v_g = 0 -- disorder caps it at "
@@ -11044,7 +13607,7 @@ def print_buffer():
     print(f"    the band-edge mirror itself: {r['mirror_periods']:.0f} periods of the gap ("
           f"{DIMS['buf_mirror_len_um']:.0f} um) reflect to {r['mirror_reflectivity_db']:.1f} dB")
     print(f"    -> leakage < 10^(-{r['mirror_reflectivity_db']/10:.0f}) = the forward wall is a hard mirror.")
-    print(f"    the only exit is the switched release gate, not diffusion through the gap.")
+    print("    the only exit is the switched release gate, not diffusion through the gap.")
 
     print("\n[6] THE HOLD -- EIT dark state (this is what actually stops it)")
     print("  v_g = c cos^2(theta);  tan^2(theta) = g^2 N / Omega_c^2")
@@ -11052,21 +13615,22 @@ def print_buffer():
           f"{r['store_len_um']:.0f} um")
     print(f"                 -> v_g = {r['v_g_eit_m_s']:.3f} m/s  (n_g = {r['n_g_eit']:.2e}, "
           f"photon fraction {r['photon_fraction_on']:.2e})")
-    print(f"                 real: 17 m/s in a Na BEC (Hau et al., Nature 397, 594, 1999)")
+    print("                 real: 17 m/s in a Na BEC (Hau et al., Nature 397, 594, 1999)")
     print(f"    control OFF: theta -> {r['theta_off_deg']:.0f} deg -> a PURE atomic spin wave.")
-    print( "                 v_g is EXACTLY zero: there is no propagating photon component")
-    print( "                 left that could run off. It is stationary because it is matter.")
+    print( "                 ideal limit: v_g -> 0 as the photonic component vanishes.")
+    print( "                 real devices retain finite extinction/decoherence; see the zero-velocity audit.")
     print(f"                 real: retrieved after {r['storage_demo_s']:.0f} s in Pr:Y2SiO5 "
           f"(Heinze et al., PRL 111, 033601, 2013)")
 
     print("\n[7] HOW MUCH IT HOLDS -- and how 'solid' that is")
-    print(f"    dopant ceiling (1 excitation/ion x eff): {r['n_store_cap_m3']:.2e} m^-3")
+    print(f"    dopant ceiling ({PHYS['eit_max_spin_excitation_frac']*100:.0f}% spin-excitation envelope): "
+          f"{r['n_store_cap_m3']:.2e} m^-3")
     print(f"    band-edge spill ceiling (g n = dE):      {r['n_spill_m3']:.2e} m^-3")
     print(f"    -> held at n = {r['n_held_m3']:.2e} m^-3, governed by the {r['held_by']}")
-    print(f"  [{ok(r['in_solid_band'])}] inside this project's 1e20-1e25 m^-3 'solid light' band")
-    print(f"    photon-gas pressure P = n E/3 = {r['gas_pressure_pa']/1000:.2f} kPa "
-          f"= {r['solid_pct_buffer']:.0f}% 'solid'")
-    print(f"    (the magnetic Z-pinch blade route reaches ~10 kPa -- this is comparable)")
+    print(f"  [{ok(r['in_solid_band'])}] inside this project's 1e20-1e25 m^-3 target-density band")
+    print(f"    isotropic pressure reference P = n E/3 = {r['gas_pressure_pa']/1000:.2f} kPa")
+    print( "      (energy-density scale only; a photon gas/spin wave has no static shear strength)")
+    print("    (the magnetic Z-pinch blade route reaches ~10 kPa -- this is comparable)")
     print(f"    store size: {r['n_stored_photons']:.3e} photons = {r['e_stored_j']*1e12:.4f} pJ "
           f"in {r['mode_area_um2']:.4f} um^2 x {r['store_len_um']:.0f} um")
 
@@ -11076,22 +13640,22 @@ def print_buffer():
     print("      v_front = Phi_in / (n_packed * A)")
     print(f"    {r['power_demo_w']*1e9:.3f} nW  ->  front creeps at {r['v_demo_m_s']:.0f} m/s. "
           f"Cut the supply and it stops dead.")
-    print(f"    the speed is set by the PUMP, not by c -- that is the whole mechanism.")
+    print("    the speed is set by the PUMP, not by c -- that is the whole mechanism.")
     print(f"  SATURATION: v_front <= c bounds one channel at P_max = c n A E_ph = "
           f"{r['piston_max_pump_w']*1000:.1f} mW")
     print(f"    the design's {r['pump_power_w']:.0f} W pump is "
           f"{r['pump_power_w']/r['piston_max_pump_w']:.0f}x over -> split across "
           f">= {r['channels_needed']:.0f} parallel buffers,")
-    print(f"    otherwise the light blows straight through and nothing is ever held.")
+    print("    otherwise the light blows straight through and nothing is ever held.")
 
     mc = multichannel_piston_report()
     print(f"  ARCHITECTURE: {mc['n_channels']} parallel PhC/EIT channels on one chip, each at "
-          f"{mc['p_per_channel_w']*1000:.0f} mW (below saturation)")
+          f"{mc['p_per_channel_w']*1000:.0f} mW ({mc['saturation_margin']:.1f}x below saturation)")
     print(f"    per channel: v_front = {mc['v_per_channel_m_s']:.2e} m/s = "
           f"{mc['v_per_channel_frac_c']*100:.1f}% of c")
     print(f"    total width: {mc['total_width_mm']:.3f} mm (chip is {mc['chip_w_mm']:.0f} mm) -> "
           f"{'FITS' if mc['fits_on_chip'] else 'DOES NOT FIT'} on one slab")
-    print(f"    footprint: {mc['chip_footprint_mm2']*1e6:.1f} um^2 per channel x "
+    print(f"    footprint: {mc['channel_footprint_mm2']*1e6:.1f} um^2 per channel x "
           f"{mc['n_channels']} = {mc['chip_footprint_mm2']:.4f} mm^2 total")
 
     flow = buffer_to_blade_flow_report()
@@ -11110,90 +13674,95 @@ def print_buffer():
     print(f"    [5] bind:     Kerr self-focusing, P/P_cr = {flow['binding_margin']:.0f}x -> "
           f"{'SELF-TRAPPED' if flow['beam_is_stabilized'] else 'diffracts'}")
     print(f"    [6] duty:     {flow['duty_period_ms']:.0f} ms cycle (hold cold / pulse hot) -> "
-          f"{'WORKS' if flow['hold_and_cut_possible'] else 'FAILS'}")
-    print(f"  [{'PASS' if flow['chain_complete'] else 'WALL'}] the directed-flow chain is "
-          f"complete: buffer -> stop -> bind -> piston -> seed -> blade")
+          f"{'FRONTIER arithmetic only' if flow['hold_and_cut_arithmetic_possible'] else 'FAILS'}")
+    print(f"  [{'PASS' if flow['chain_complete'] else 'WALL'}] buffer -> stop -> bind -> piston -> seed -> blade: "
+          f"{'the directed-flow chain closes end-to-end' if flow['chain_complete'] else 'the chain does not close -- stage [3] loses the stored density and stage [6] is only timing arithmetic'}")
     print(f"  [WALL] {flow['wall']}")
 
     oam = oam_binding_synch_report()
     print("\n" + "=" * 78)
     print("TWISTED LIGHT -- the blade is a vortex shaft, not a straight beam  (SECTION 4b-5)")
     print("=" * 78)
-    print("  the spiral photonic crystal imparts orbital angular momentum (OAM) to the")
-    print("  guided mode. The blade emerges as a TWISTED shaft of light, carrying")
-    print("  l*hbar of OAM per photon (Allen, Beijersbergen, Spreeuw & Woerdman,")
-    print("  PRL 45, 8265, 1992). The hilt's glass spiral housing matches the crystal's")
-    print("  twist exactly -- mechanical and optical structures designed in synch.")
+    print("  a wavelength-scale mode converter can imprint orbital angular momentum (OAM)")
+    print("  on the guided mode: azimuthal phase exp(i l phi), carrying l*hbar per photon")
+    print("  (Allen, Beijersbergen, Spreeuw & Woerdman, PRL 45, 8265, 1992). This does")
+    print("  NOT make a macroscopic solid corkscrew or confine a free-space beam; the")
+    print("  visible three-arm hilt spiral is a symbolic/structural representation.")
     print()
-    print(f"  TOPOLOGICAL CHARGE: l = {oam['topological_charge']}  (a "
-          f"{oam['topological_charge']}-helix blade)")
-    print(f"    spiral PhC pitch: {oam['pitch_mm']:.1f} mm  (one full twist per pitch)")
-    print(f"    twist rate:       {oam['twist_rate_rev_m']:.0f} revolutions per metre")
+    print(f"  TOPOLOGICAL CHARGE: l = {oam['topological_charge']}  (design choice)")
+    print(f"    optical phase pitch: {oam['optical_phase_pitch_mm']:.5f} mm = l*lambda")
+    print(f"    macroscopic structural spiral pitch: {oam['structural_pitch_mm']:.1f} mm "
+          f"({oam['twist_rate_rev_m']:.0f} rev/m visual geometry only)")
     print(f"    OAM per photon:   {oam['oam_per_photon_hbar']:.0f} hbar = "
-          f"{oam['oam_per_photon_j']:.3e} J")
-    print(f"    torque on target: {oam['torque_on_target_nm']:.3e} N*m at "
-          f"{oam['blade_power_w']:.0f} W")
-    print("      (measured in optical tweezers: He et al., Nature 375, 676, 1995)")
+          f"{oam['oam_per_photon_js']:.3e} J*s")
+    print(f"    maximum absorbed torque if the whole beam is intercepted: "
+          f"{oam['torque_on_target_nm']:.3e} N*m at {oam['blade_power_w']:.0f} W")
+    print("      (OAM torque is measured in optical tweezers: He et al., Nature 375, 676, 1995)")
     print()
     print(f"  THE HILT SPIRAL: {PHYS.get('hilt_spiral_arms', 3)}-arm borosilicate glass spiral "
           f"(n={PHYS.get('hilt_spiral_glass_n', 1.52):.2f})")
-    print(f"    wraps the emitter head, matching the PhC twist rate of "
-          f"{oam['twist_rate_rev_m']:.0f} rev/m")
-    print("    piezoelectrically actuated: rotates with the crystal during the chemical pulse")
-    print(f"    hilt rotation during {oam.get('chem_pulse_ns', 1.0):.0f} ns pulse: "
-          f"{oam['hilt_rotation_during_pulse_deg']:.2e} deg (negligible, but in synch)")
+    print("    wraps the emitter head as symbolic/alignment packaging; it is not the")
+    print("    wavelength-scale phase structure and does not mechanically rotate")
+    print(f"    optical phase-front rate: {oam['phasefront_rate_hz']:.2e} Hz "
+          f"({oam['phasefront_turns_during_pulse']:.1f} turns in a "
+          f"{oam['chem_pulse_ns']:.0f} ns pulse) -- mechanical tracking impossible")
     print()
-    print(f"  [{'PASS' if oam['binding_holds_during_reaction'] else 'WALL'}] "
-          f"THE BINDING HOLDS DURING THE CHEMICAL REACTION")
-    print("    OAM is conserved through EIT storage (Walker, Halevy & Nagourney,")
+    print("  [UNPROVEN] binding survival during the combustion pulse")
+    print("    OAM is conserved through controlled EIT storage (Walker, Halevy & Nagourney,")
     print("    PRL 120, 203201, 2018): the dark-state polariton carries the same OAM")
-    print("    as the input photon. The chiral symmetry of the spiral PhC is preserved")
-    print("    in the dark state, so the twist is maintained while the light is stopped.")
-    print("    the chemical reaction generates photons that INHERIT the twist from the")
-    print("    spiral PhC -- the binding does not break during generation.")
+    print("    as the input photon, and the spiral PhC lattice is structurally chiral.")
+    print("    But that cryogenic controlled-storage result does NOT establish survival")
+    print("    in a hot combustion hilt, and thermal combustion photons do not automatically")
+    print("    inherit a coherent OAM mode -- the cavity/PhC can only mode-select a lossy subset.")
+    print(f"    status: {oam['reaction_binding_status']}")
     print(f"  {oam['synch_note']}")
 
     eb = enhanced_binding_report()
     print("\n" + "=" * 78)
     print("ENHANCED BINDING -- stronger by every means  (SECTION 4b-6)")
     print("=" * 78)
-    print("  the base photon-fluid binding (Kerr + Rydberg) is weak (~2.4 Pa), but")
-    print("  adding magnetic Z-pinch, OAM centrifugal barrier, and PhC band-edge")
-    print("  confinement raises the effective stiffness by orders of magnitude:")
+    print("  the directly demonstrated photon-fluid binding (cryogenic Kerr/Rydberg EIT)")
+    print("  is weak (~Pa). The much larger total below is a speculative upper envelope,")
+    print("  not validated photon binding: magnetic pressure acts on plasma, not neutral")
+    print("  photons, and the Kerr/OAM/PhC multipliers are hypothetical coupling factors.")
     print()
     for m in eb["mechanisms"]:
         print(f"    {m}")
-    print(f"  TOTAL effective binding: {eb['p_total_pa']:.0f} Pa = {eb['p_total_kpa']:.1f} kPa")
-    print(f"    = {eb['solid_pct']:.0f}% 'solid'  (base was {eb['base_solid_pct']:.2f}%)")
-    print(f"    enhancement: {eb['enhancement_factor']:.0f}x over the bare Kerr binding")
-    print(f"  [{'PASS' if eb['behaves_solid'] else 'WALL'}] "
-          f"{'behaves solid (>10 kPa threshold)' if eb['behaves_solid'] else 'below solid threshold'}")
-    print(f"  [{'PASS' if eb['binding_holds'] else 'WALL'}] binding holds (>100x base): "
-          f"{eb['binding_holds']}")
-    print(f"  [{'PASS' if eb['can_parry'] else 'WALL'}] can parry (shear margin "
-          f"{eb['shear_margin']:.2f}x)")
+    print(f"  NON-ADDITIVE OPTICAL UPPER ENVELOPE: {eb['p_upper_envelope_pa']:.0f} Pa = {eb['p_upper_envelope_kpa']:.1f} kPa")
+    print(f"    demonstrated pressure: {eb['p_demonstrated_pa']:.2f} Pa "
+          f"({eb['demonstrated_solid_pct']:.2f}% 'solid')")
+    print(f"    speculative enhancement: {eb['enhancement_factor']:.0f}x over the bare Kerr binding")
+    print("  [WALL] demonstrated photon binding does not reach the solid threshold")
+    print("  [WALL] demonstrated photon binding does not hold a macroscopic blade")
+    print(f"  [WALL] cannot parry: demonstrated shear margin {eb['shear_margin']:.2e}x")
+    print(f"  [SCENARIO] even the speculative envelope margin is {eb['envelope_shear_margin']:.2f}x")
 
     sb = superheated_blade_report()
     print("\n" + "=" * 78)
-    print("SUPERHEATED BLADE -- near-light-density, binding holds  (SECTION 4b-7)")
+    print("SPECULATIVE PHOTON-GAS CEILING -- equivalent-temperature scenario  (SECTION 4b-7)")
     print("=" * 78)
-    print("  the blade is superheated by pushing the photon density toward the")
-    print("  'near-light-density' limit -- one photon per cubic wavelength:")
-    print(f"    n_wavelength = 1/lambda^3 = {sb['n_wavelength_m3']:.2e} m^-3 "
-          f"(the light-density limit)")
-    print(f"    n_max (binding ceiling) = {sb['n_max_m3']:.2e} m^-3")
-    print(f"    density fraction = {sb['density_fraction']:.0f}x the wavelength limit")
-    print(f"  [{'PASS' if sb['near_light_density'] else 'WALL'}] "
-          f"{'NEAR-LIGHT-DENSITY' if sb['near_light_density'] else 'below light density'}"
-          + (f" (EXCEEDS light-density by {sb['density_fraction']:.0e}x)"
-             if sb["exceeds_light_density"] else ""))
-    print(f"    effective photon-gas temperature: {sb['t_eff_k']:.0f} K = {sb['t_eff_ev']:.1f} eV")
-    print(f"  [{'PASS' if sb['superheated'] else 'WALL'}] "
-          f"{'SUPERHEATED' if sb['superheated'] else 'not superheated'} "
-          f"(T_eff > {PHYS['plasma_temp_K']:.0f} K plasma)")
-    print(f"  [{'PASS' if sb['binding_holds'] else 'WALL'}] THE BINDING HOLDS at this density")
+    print("  this is a what-if extrapolation from the speculative binding envelope,")
+    print("  not an achievable operating point. Photons are bosons: one photon per")
+    print("  cubic wavelength is a mode-volume scale, NOT a maximum packing density:")
+    print(f"    n_mode = 1/lambda^3 = {sb['n_mode_volume_reference_m3']:.2e} m^-3 (reference scale only)")
+    print(f"    n_max (speculative pressure ceiling) = {sb['n_max_m3']:.2e} m^-3")
+    print(f"    density ratio = {sb['density_fraction']:.0f}x that reference scale")
+    print(f"  [{'SCENARIO' if sb['above_mode_volume_scale'] else 'WALL'}] "
+          f"{'above the mode-volume reference' if sb['above_mode_volume_scale'] else 'below the mode-volume reference'}")
+    print(f"    equivalent-blackbody temperature if thermalized: "
+          f"{sb['t_equiv_blackbody_k']:.0f} K = {sb['t_equiv_blackbody_ev']:.1f} eV")
+    print(f"  [{'SCENARIO' if sb['exceeds_plasma_equivalent_temp'] else 'WALL'}] "
+          f"{'equivalent temperature exceeds plasma temperature' if sb['exceeds_plasma_equivalent_temp'] else 'equivalent temperature below plasma temperature'} "
+          f"({sb['t_equiv_blackbody_k']:.0f} K vs {PHYS['plasma_temp_K']:.0f} K; not a thermodynamic photon temperature)")
+    print("  [WALL] demonstrated photon binding cannot hold this density")
+    print("  [SCENARIO] the density is only the speculative pressure-envelope ceiling")
     print(f"    energy stored in blade: {sb['energy_stored_kj']:.2f} kJ")
-    print(f"    power available: {sb['p_available_w']:.0f} W (fusion + chemical)")
+    print(f"    blackbody replacement power if thermalized: {sb['p_thermalized_blackbody_w']:.3e} W")
+    print(f"    optimistic optical power available: {sb['p_available_w']:.0f} W "
+          f"({sb['laser_optical_w']:.1f} W laser + {sb['pulse_average_optical_w']:.0f} W pulse-average, perfect coupling assumed)")
+    print(f"  [{'PASS' if sb['power_sufficient'] else 'WALL'}] "
+          f"{'could sustain that thermalized loss scale' if sb['power_sufficient'] else 'cannot sustain even that loss scale'} "
+          f"(shortfall {sb['power_shortfall']:.1e}x)")
 
     fus = micro_fusion_reactor_report()
     print("\n" + "=" * 78)
@@ -11208,7 +13777,7 @@ def print_buffer():
     print(f"    waste: {fus['p_waste_w']:.0f} W -> heat pipes -> radiator (helium, no neutrons)")
     print(f"    fuel: {fus['fuel_ug_s']:.2f} ug/s, 1g lasts {fus['runtime_min']:.0f} min")
     print(f"    mass: {fus['reactor_mass_kg']*1000:.0f}g, vol: {fus['reactor_vol_cm3']:.0f} cm^3")
-    print(f"    power multiplier: {fus['power_multiplier']:.2f}x over chemical alone")
+    print(f"    auxiliary-only power accounting: {fus['power_accounting_note']}")
     print(f"    waste: {fus['p_waste_w']:.0f} W = {fus['fusion_waste_fraction']*100:.1f}% of "
           f"total waste ({fus['total_waste_w']:.0f} W total, radiator handles "
           f"{fus['radiator_capacity_w']:.0f} W)")
@@ -11219,6 +13788,7 @@ def print_buffer():
           f"{'fightable' if fus['is_fightable'] else 'too heavy'} "
           f"({fus['reactor_mass_kg']*1000:.0f}g)")
     print(f"  [{'PASS' if fus['is_aneutronic'] else 'WALL'}] aneutronic: {fus['waste_product']}")
+    print(f"  [ASSUMED] {fus['technology_status']}")
 
     gaul = gauntlet_thermal_report()
     print("\n" + "=" * 78)
@@ -11227,14 +13797,15 @@ def print_buffer():
     print("  an ultra-thin aerogel-fabric gauntlet replaces the bulky insulation:")
     print(f"    thickness: {gaul['gauntlet_thickness_mm']:.1f}mm (thin enough to grip like a glove)")
     print(f"    k = {gaul['k_gauntlet_w_mk']:.3f} W/m-K (2.5x better than bulk aerogel)")
-    print(f"    aluminized outer surface: blocks {gaul['rad_blockade_pct']:.0f}% of engine IR")
-    print(f"    Peltier micro-cooler: {gaul['peltier_cooling_w']:.0f} W active heat pumping")
-    print(f"    without Peltier: hand at {gaul['dT_without_peltier_k']:.0f}K above ambient")
-    print(f"    with Peltier: hand at {gaul['hand_temp_c']:.0f} C "
-          f"({'COOL' if gaul['hand_feels_cool'] else 'warm'})")
-    print(f"    improvement: {gaul['improvement_factor']:.0f}x over the original insulation stack")
-    print(f"  [{'PASS' if gaul['hand_feels_cool'] else 'WALL'}] hand feels "
-          f"{'COOL (at ambient)' if gaul['hand_feels_cool'] else 'warm'} -- bare gauntlet-like grip")
+    print(f"    aluminized outer surface reflects/blocks {gaul['rad_blockade_pct']:.0f}% of incident IR, "
+          f"but still absorbs ~{gaul['rad_absorbed_w']:.0f} W at closest blade geometry")
+    print(f"    Peltier micro-cooler: {gaul['peltier_cooling_w']:.0f} W active heat pumping "
+          f"({gaul['active_cooling_status']})")
+    print(f"    modelled hand-side temperature over the insulated grip: {gaul['hand_temp_c']:.0f} C "
+          f"(that safety comes from the hilt insulation, not from the glove stopping the blade)")
+    print(f"    closest-approach blade exposure destroys the outer face in "
+          f"{gaul['glove']['t_blade_outer_degrade_s']:.4f} s -- no fabric gauntlet can make that safe")
+    print("  [PARTIAL] useful for incidental flashes, hot fins and comfort; not a blade-contact shield")
 
     z = zero_velocity_report()
     print("\n" + "=" * 78)
@@ -11258,43 +13829,45 @@ def print_buffer():
     print(f"        -> {z['orders_below_c']:.1f} orders of magnitude below c")
 
     print("\n  WHY EACH STAGE STOPS WHERE IT DOES")
-    print(f"    [1-2] the CRYSTAL cannot approach zero at all. The optimum scales as")
+    print("    [1-2] the CRYSTAL cannot approach zero at all. The optimum scales as")
     print(f"          (budget/loss)^(1/4), so an {PHYS['phc_loss_db_cm_ref']/PHYS['phc_loss_db_cm_best']:.0f}x loss improvement plus a "
           f"{PHYS['phc_loss_budget_max_db']/PHYS['phc_taper_loss_budget_db']:.1f}x looser budget")
     print(f"          together buy only {z['crystal_best_gain']:.2f}x. Band-edge slow light saturates in the")
-    print(f"          hundreds of n_g -- which is exactly why the EIT stage carries the load.")
-    print(f"    [3-5] SLOW light is capped by the EIT delay-bandwidth product:")
+    print("          hundreds of n_g -- which is exactly why the EIT stage carries the load.")
+    print("    [3-5] SLOW light is capped by the EIT delay-bandwidth product:")
     print(f"          tau_delay * dw_transparency = sqrt(OD) = {z['dbp_max']:.1f} at OD={z['od_max']:.0f}")
-    print(f"          (the control field cancels out -- turning it down narrows the window")
-    print(f"           exactly as fast as it slows the light). Hence v_min = L dw_sig/sqrt(OD):")
-    print(f"          the only way slower is a NARROWER signal, i.e. a longer pulse, i.e. a")
-    print(f"          longer-lived memory. Slowness is bought with coherence, not laser power.")
+    print("          (the control field cancels out -- turning it down narrows the window")
+    print("           exactly as fast as it slows the light). Hence v_min = L dw_sig/sqrt(OD):")
+    print("          the only way slower is a NARROWER signal, i.e. a longer pulse, i.e. a")
+    print("          longer-lived memory. Slowness is bought with coherence, not laser power.")
     print(f"          at the 6 h ceiling the control field is only {z['rabi_min_hz']:.0f} Hz Rabi, and the")
     print(f"          packet compresses to L/sqrt(OD) = {z['packet_len_um']:.2f} um inside the store.")
-    print(f"    [6]   STOPPED light is exactly zero only for an exactly-zero control field.")
+    print("    [6]   STOPPED light is exactly zero only for an exactly-zero control field.")
     print(f"          v_g ~ Omega_c^2 ~ control INTENSITY, so a {z['extinction_db']:.0f} dB switch divides the")
     print(f"          velocity by 10^{z['extinction_db']/10:.0f}. 'Stationary' is a component spec, not a fiat.")
 
     print("\n  THE ANSWER: TOTAL DRIFT OF THE HELD COLUMN")
     print(f"    over a full {z['hold_max_s']/3600:.0f}-hour hold the column moves "
           f"{z['drift_best_m']:.3e} m = {z['drift_best_fm']:.2f} femtometres")
-    print(f"    INVARIANT: drift = 2 pi L / (sqrt(OD) * extinction) -- the hold time CANCELS,")
-    print(f"      because crawling slower needs a proportionally longer pulse. Holding for six")
+    print("    INVARIANT: drift = 2 pi L / (sqrt(OD) * extinction) -- the hold time CANCELS,")
+    print("      because crawling slower needs a proportionally longer pulse. Holding for six")
     print(f"      hours costs exactly as much drift as holding for one second "
           f"(check: {'consistent' if z['drift_is_hold_independent'] else 'MISMATCH'}).")
-    print(f"      To be more stationary: shorten the store, deepen the medium, better switch.")
-    print(f"      Duration is free.")
+    print("      To be more stationary: shorten the store, deepen the medium, better switch.")
+    print("      Duration is free.")
 
-    print("\n  THE FLOOR -- where 'more stationary' stops meaning anything")
-    print(f"    the excitation rides on host ions ({PHYS['host_ion_mass_amu']:.0f} u, Theta_D="
-          f"{PHYS['host_debye_temp_k']:.0f} K) whose own positions are")
-    print(f"    defined only to their zero-point spread: u_rms = sqrt(hbar/(2 m w_D)) = "
+    print("\n  REFERENCE SCALE -- useful, but not a quantum position floor")
+    print(f"    host ions ({PHYS['host_ion_mass_amu']:.0f} u, Theta_D="
+          f"{PHYS['host_debye_temp_k']:.0f} K) have zero-point vibrational scale "
           f"{z['zero_point_pm']:.2f} pm")
-    print(f"    the residual drift is {z['floor_margin']:.0f}x SMALLER than that.")
-    print(f"  [{'PASS' if z['below_zero_point_floor'] else 'WALL'}] the column is stationary to below the "
-          f"resolution of the concept:")
-    print(f"        you cannot say where it is to better than {z['zero_point_pm']:.1f} pm in the first place,")
-    print(f"        and it moves {z['drift_best_fm']:.1f} fm. That is as close to 0 as the question allows.")
+    print(f"    the conditional residual drift is {z['floor_margin']:.0f}x smaller than that reference.")
+    print( "    Correct interpretation: the drift is tiny compared with lattice vibrations, but")
+    print( "    the zero-point spread of individual ions is NOT a fundamental limit on the")
+    print( "    position of a collective spin wave. Decoherence, leakage and material")
+    print( "    imperfections -- not this reference scale -- set the real storage floor.")
+    print(f"  [{'CONDITIONAL' if z['storage_stationary_conditional'] else 'WALL'}] in the composite best-case model,")
+    print(f"        drift is below 1e-6 of the {z.get('store_len_um', 60.0):.0f} um store length; this is effective")
+    print( "        stationarity on paper, not demonstrated single-material hardware.")
 
     print("\n  HONEST NOTE: the best-case ladder combines records from DIFFERENT material systems:")
     print(f"    {z['eit_materials_note']}")
@@ -11302,11 +13875,11 @@ def print_buffer():
     print(f"  DUTY-CYCLE SWITCHING: the EO gate opens/closes in {z['duty_switching_ns']:.0f} ns,")
     print(f"    {z['duty_switching_note']}")
 
-    print("\n  AND THE PISTON, DRIVEN TO ITS OWN FLOOR")
+    print("\n  AND THE PISTON AT THE ONE-PHOTON-PER-HOLD REFERENCE RATE")
     print(f"    one single photon per {z['hold_max_s']/3600:.0f}-hour hold -> v_front = "
           f"{z['v_piston_floor_m_s']:.3e} m/s")
-    print(f"    the column advances {z['piston_advance_pm']:.0f} pm over the whole hold -- below one photon")
-    print(f"    per hold the 'push' is not a flow at all, just an isolated quantum event.")
+    print(f"    the column advances {z['piston_advance_pm']:.0f} pm over the whole hold at that rate.")
+    print("    Lower average rates are statistical, not forbidden; individual arrivals are discrete quantum events.")
 
     print("\n[9] DIRECTED FLOW OUT")
     print(f"    built: a {r['gate_len_um']:.0f} um EO gate switched through the band-edge wall --")
@@ -11329,18 +13902,18 @@ def print_buffer():
     print(f"    in the engineered Kerr/Rydberg medium (n2={PHYS['kerr_n2_m2_per_w']:.0e}): "
           f"P_cr = {bs['p_cr_medium_w']*1000:.3f} mW")
     print(f"    the design's own {PHYS['laser_power_w']:.0f} W pump exceeds it {bs['trapped_in_medium']:.0f}x")
-    print(f"  [{'PASS' if bs['beam_is_stabilized'] else 'WALL'}] the beam is SELF-TRAPPED: it propagates "
-          f"without spreading (a soliton, not a glow)")
+    print(f"  [{'CONDITIONAL' if bs['beam_is_stabilized_in_medium'] else 'WALL'}] inside that engineered medium the beam is self-trapped")
+    print( "      in open air the continuous pump is only "
+          f"{bs['continuous_self_trapping_ratio_air']:.1e}x critical -- no CW self-trapped blade")
     print(f"    in plain AIR (n2={PHYS['air_n2_m2_per_w']:.0e}) the same formula gives "
           f"P_cr = {bs['p_cr_air_gw']:.2f} GW --")
     print(f"    which is the MEASURED femtosecond-filamentation threshold at "
           f"{PHYS['wavelength_nm']:.0f} nm, so this")
     print( "    formula is anchored to a real experiment rather than asserted.")
-    print(f"  [{'PASS' if bs['filament_real'] else 'WALL'}] and that regime is REAL: an air filament runs at "
-          f"{bs['filament_power_gw']:.2f} GW = {bs['filament_ratio']:.2f}x critical,")
-    print(f"    self-guiding a {bs['filament_dia_um']:.0f} um column for HUNDREDS of metres -- far past its")
-    print( "    own Rayleigh range. A free-standing, self-stabilized column of light in open")
-    print( "    air is demonstrated physics, not an extrapolation.")
+    print(f"  [{'PASS' if bs['filament_real'] else 'WALL'}] that PEAK-power regime is real in femtosecond air filaments: "
+          f"{bs['filament_power_gw']:.2f} GW = {bs['filament_ratio']:.2f}x critical")
+    print( "    for suitable pulses. It is not a continuous-wave effect and does not apply to the")
+    print( "    design's 10 W beam: femtosecond self-guiding existence is real, CW blade stabilization is not.")
 
     print("\n[11] CLOSING THE EXIT GAP -- make the blade channel itself a slow-light medium")
     print( "  the wall below says the column reverts to c on leaving the crystal. That is only")
@@ -11357,7 +13930,7 @@ def print_buffer():
     print(f"    versus the unseeded plasma column's n_g = 1 + {bs['n_g_plasma']-1:.2e}")
     print(f"  -> THE EXIT GAP CLOSES BY {bs['gap_closed_factor']:.2e}x = "
           f"{bs['orders_gap_closed']:.1f} ORDERS OF MAGNITUDE.")
-    print(f"     A metre-scale, free-standing column of genuinely slowed light -- walking pace,")
+    print("     A metre-scale, free-standing column of genuinely slowed light -- walking pace,")
     print(f"     {c/bs['v_seeded_m_s']:.2e}x below c -- is on the table.")
 
     print("\n[12] THE RESIDUAL, AND IT IS THERMAL")
@@ -11365,21 +13938,21 @@ def print_buffer():
     print(f"    EIT window            = {bs['eit_window_hz']/1e3:.1f} kHz")
     print(f"    Doppler width at {PHYS['seed_vapour_temp_k']:.0f} K = {bs['doppler_warm_hz']/1e6:.0f} MHz "
           f"= {bs['warm_ratio']:.0f}x the window")
-    print(f"      -> recoverable: co-propagating/velocity-selective (Doppler-free) EIT is standard")
+    print("      -> recoverable: co-propagating/velocity-selective (Doppler-free) EIT is standard")
     print(f"    Doppler width at {PHYS['plasma_temp_K']:.0f} K = {bs['doppler_plasma_hz']/1e6:.0f} MHz "
           f"= {bs['plasma_ratio']:.0f}x the window")
-    print(f"  [WALL] a single column cannot be cold and 7500 K AT THE SAME INSTANT.")
+    print("  [WALL] a single column cannot be cold and 7500 K AT THE SAME INSTANT.")
     print( "      Thermal motion smears the line ~125000x past the window: there is no atomic")
     print( "      coherence inside a cutting plasma, and no amount of engineering puts it there.")
 
     dc = duty_cycle_blade_report()
-    print("\n[13] ...BUT 'AT THE SAME INSTANT' IS THE ONLY THING THAT IS FORBIDDEN")
-    print( "  two ways to put a cold medium and a hot plasma in one device -- separate them")
-    print( "  in TIME, or in SPACE. Both computed (SECTION 4b-4); they do not agree.")
-    print(f"\n  ROUTE A -- TIME: hold cold, pulse the plasma above flicker fusion")
+    print("\n[13] CAN TIME OR SPACE SEPARATE THE COLD MEDIUM FROM THE HOT PLASMA?")
+    print( "  two candidate workarounds -- separate them in TIME, or in SPACE -- are")
+    print( "  computed explicitly. Mass resupply is easy; thermal recovery is not.")
+    print("\n  ROUTE A -- TIME: hold cold, pulse the plasma above flicker fusion")
     print(f"    at {dc['fusion_hz']:.0f} Hz the eye sees a continuous blade "
           f"(the model's own flicker constant)")
-    print(f"    the cost is NOT the pulsing -- it is Section 4b-2's delay-bandwidth limit:")
+    print("    the cost is NOT the pulsing -- it is Section 4b-2's delay-bandwidth limit:")
     print(f"    slow light needs a LONG pulse, and a {dc['period_s']*1000:.0f} ms cycle caps it at "
           f"{dc['period_s']*1000:.0f} ms")
     print(f"      uninterrupted : v_g = {dc['v_free_m_s']:.3f} m/s")
@@ -11390,10 +13963,14 @@ def print_buffer():
     print(f"    {dc['blowout_m']:.0f} m per cycle), so it must be RE-SEEDED every cycle:")
     print(f"      {dc['refill_pg']:.1f} pg per fill x {dc['fusion_hz']:.0f} Hz = "
           f"{dc['refill_ug_hr']:.1f} ug/hour")
-    print(f"  [{'PASS' if dc['route_a_works'] else 'WALL'}] ROUTE A WORKS. Resupply is micrograms per "
-          f"hour -- a gram lasts ~{1e6/dc['refill_ug_hr']/24:.0f} days")
-    print( "      of continuous use. Hold-and-cut is a DUTY CYCLE, not an impossibility.")
-    print(f"\n  ROUTE B -- SPACE: a cold slow-light core inside a hot cutting sheath")
+    print(f"    mass is not the only blocker: at {dc['seed_density_m3']:.1e} m^-3 the neutral mean")
+    print(f"    free path is {dc['collision_mfp_m']:.0f} m, so reusing heated atoms would need")
+    print(f"    ~{dc['thermalization_time_s']:.1f} s to thermalise versus a {dc['period_s']*1000:.0f} ms cycle.")
+    print("    the only arithmetic escape is distributed injection of already-cold vapour:")
+    print(f"    recombination + radial refill ~{dc['cold_state_prep_time_s']*1e6:.0f} us, fast enough on paper.")
+    print(f"  [{'FRONTIER' if dc['route_a_arithmetic_possible'] else 'WALL'}] ROUTE A arithmetic closes, but")
+    print( "      uniform neutral-vapour injection alternating with a free-air plasma is undemonstrated.")
+    print("\n  ROUTE B -- SPACE: a cold slow-light core inside a hot cutting sheath")
     print(f"    the intuitive culprit (radiation, {dc['sheath_flux_w_m2']:.2e} W/m2) is NOT what bites:")
     print(f"    a {bs['seed_density_m3']:.1e} m^-3 vapour is optically THIN off-resonance.")
     print(f"    convective mixing is: gap {dc['gap_mm']:.1f} mm / {dc['v_th_hot_m_s']:.0f} m/s = "
@@ -11402,10 +13979,9 @@ def print_buffer():
           f"{dc['mixing_time_us']:.2f} us,")
     print(f"      {dc['mix_frac_of_cycle']:.1e} of one duty cycle. Only a physical wall would stop the")
     print( "      mixing, and a physical wall is a tube, not a blade.")
-    print(f"\n  => HOLD *AND* CUT: {'ACHIEVABLE' if dc['hold_and_cut_possible'] else 'NOT ACHIEVABLE'}, "
-          f"by time-multiplexing at {dc['fusion_hz']:.0f} Hz.")
-    print(f"     The honest price is a {dc['slowing_penalty']:.0f}x slowing penalty and "
-          f"{dc['refill_ug_hr']:.0f} ug/hr of seed vapour.")
+    print(f"\n  => HOLD *AND* CUT: {'ACHIEVABLE' if dc['hold_and_cut_possible'] else 'NOT ACHIEVABLE'}")
+    print( "     TIME separation is only idealized arithmetic; SPACE fails outright, and no")
+    print( "     open-column cold/hot sequencer is demonstrated hardware.")
 
     print("\n" + "-" * 78)
     print("THE RESIDUAL, ALL THE WAY DOWN")
@@ -11415,58 +13991,54 @@ def print_buffer():
           f"light again.")
     print(f"     [11] closes exactly that gap -- {bs['orders_gap_closed']:.1f} orders -- by seeding the "
           f"column.")
-    print(f"  what genuinely remains, after [13] converted the last wall into a duty cycle:")
-    print(f"    1. a {dc['slowing_penalty']:.0f}x slowing penalty if the blade must also cut "
-          f"({dc['v_free_m_s']:.2f} -> {dc['v_duty_m_s']:.1f} m/s).")
-    print(f"       A COST, priced in the same units as everything else -- not a barrier.")
+    print("  what genuinely remains, after [13] priced both hold-and-cut workarounds:")
+    print(f"    1. thermal state control: heated atoms cannot rethermalise in place "
+          f"(~{dc['thermalization_time_s']/dc['period_s']:.0f}x too slow), so the concept depends on undemonstrated cold injection.")
+    print("       FRONTIER arithmetic, not working hardware.")
     print(f"    2. scale: the chip store is {r['e_stored_j']*1e12:.2f} pJ in {r['mode_area_um2']:.3f} um^2. "
           f"A blade cross-section is")
     print(f"       {r['area_ratio']:.1e}x the guided mode area, so the seeded column is a SEPARATE,")
-    print(f"       much larger medium -- not the chip's store projected outward.")
-    print(f"    3. the hold itself is already past meaning: {z['drift_best_fm']:.2f} fm of drift, "
-          f"{z['floor_margin']:.0f}x below")
-    print(f"       the host ions' own {z['zero_point_pm']:.2f} pm zero-point spread.")
+    print("       much larger medium -- not the chip's store projected outward.")
+    print(f"    3. the conditional hold drift is tiny ({z['drift_best_fm']:.2f} fm, "
+          f"{z['floor_margin']:.0f}x below the host zero-point reference),")
+    print( "       but it relies on a composite of different record materials, not one demonstrated crystal.")
     print("-" * 78)
-    print("VERDICT: every element the brief asks for is now present and computed.")
-    print(f"Light is buffered, decelerated by a derived {r['taper_len_um']:.0f} um chirp, stopped dead by a")
-    print(f"dark state, held by a {r['barrier_ev']:.3f} eV wall at {r['n_held_m3']:.1e} m^-3 "
-          f"({r['gas_pressure_pa']/1000:.0f} kPa = {r['solid_pct_buffer']:.0f}% 'solid'),")
-    print("advanced only by fresh light arriving behind it, stabilized against diffraction by")
-    print(f"self-trapping ({bs['trapped_in_medium']:.0f}x over critical), and -- once the column is")
-    print(f"seeded -- kept slow OUTSIDE the hilt at {bs['v_seeded_m_s']:.2f} m/s over a full "
-          f"{bs['blade_len_m']:.1f} m.")
-    print(f"And it can still cut: time-multiplexing at {dc['fusion_hz']:.0f} Hz buys hold-AND-cut for a")
-    print(f"{dc['slowing_penalty']:.0f}x slowing penalty and {dc['refill_ug_hr']:.0f} ug/hr of seed vapour.")
-    print("No element of the brief is now un-modelled, and no residual is left as an")
-    print("assertion: what remains are priced costs, not walls. Run --audit for the")
-    print("clause-by-clause coverage table.")
+    print("VERDICT: every element of the brief is represented by an explicit computation,")
+    print("but model coverage is not hardware realization. The microscale buffer/taper/EIT")
+    print("chain is a conditional cryogenic photonics model with realistic components; the")
+    print("macroscopic free-air blade is not. A directed 10 W beam cannot ionize or sustain")
+    print("the column, a rigid solid-light blade is forbidden at these temperatures, and")
+    print("hold-and-cut remains undemonstrated even in the most forgiving duty-cycle arithmetic.")
+    print("What remains are not merely priced costs: they are evidence-labelled walls and")
+    print("frontier gaps. Run --audit for the clause-by-clause coverage table.")
     print("=" * 78)
 
 
 
 def print_audit():
-    """Clause-by-clause coverage of the design brief: what was asked for, the
-    mechanism that delivers it, the function that computes it, the number it
-    produces, and whether it is met (the --audit CLI)."""
+    """Clause-by-clause traceability: every requirement has a computation, and
+    every computation also carries an evidence status so model coverage is not
+    confused with demonstrated hardware."""
     rows = requirement_audit()
-    met = sum(1 for r in rows if r[4])
+    model_ok = sum(1 for r in rows if r[4])
+    walls = sum(1 for r in rows if len(r) > 5 and str(r[5]).startswith("WALL"))
+    frontier = sum(1 for r in rows if len(r) > 5 and str(r[5]).startswith(("FRONTIER", "SPECULATIVE", "CONDITIONAL")))
     print("=" * 78)
-    print("REQUIREMENT TRACEABILITY AUDIT -- is every detail actually in the model?")
+    print("REQUIREMENT TRACEABILITY AUDIT -- model coverage plus evidence status")
     print("=" * 78)
     print("each clause of the brief -> mechanism -> the function that computes it -> value")
-    for i, (clause, mech, fn, val, ok_) in enumerate(rows):
+    for i, (clause, mech, fn, val, ok_, tag) in enumerate(rows):
         print("-" * 78)
-        print(f"[{'MET' if ok_ else 'GAP'}] {i + 1:2d}. {clause}")
+        print(f"[{'MODEL-OK' if ok_ else 'MODEL-GAP'}] [{tag}] {i + 1:2d}. {clause}")
         print(f"        mechanism : {mech}")
         print(f"        computed  : {fn}()")
         print(f"        value     : {val}")
     print("=" * 78)
-    print(f"COVERAGE: {met}/{len(rows)} clauses met, {len(rows) - met} gaps.")
-    if met == len(rows):
-        print("Every element named in the brief is implemented, computed from real equations,")
-        print("and asserted in --selftest. The remaining honesty is in the COSTS (a 50x")
-        print("slowing penalty to also cut, a picojoule-scale chip store, kA-class arc power)")
-        print("-- all priced, none hidden.")
+    print(f"COVERAGE: {len(rows)}/{len(rows)} clauses are represented by explicit computations.")
+    print(f"MODEL CHECKS: {model_ok}/{len(rows)} internal target checks pass; "
+          f"{walls} hard wall(s), {frontier} frontier/speculative/conditional item(s).")
+    print("This audit no longer calls model coverage 'working hardware': WALL and FRONTIER")
+    print("items are the honest reason a literal rigid solid-light blade remains impossible.")
     print("=" * 78)
 
 
@@ -11477,7 +14049,7 @@ def print_cut_test(temp_k=None, blade_d_mm=None, thickness_mm=20.0):
     print("=" * 78)
     print(f"MATERIAL CUT TEST -- plasma {temp_k:.0f} K, blade dia {blade_d_mm:.0f} mm, "
           f"target thickness {thickness_mm:.0f} mm")
-    print("(real ablation energy balance: u = (q_in - q_conduction) / E_v)")
+    print("(upper-envelope ablation energy balance: u = (q_in - q_conduction) / E_v)")
     print("=" * 78)
     hdr = f"{'material':22s} {'E_v(GJ/m3)':>10s} {'q_in':>8s} {'q_net':>8s} {'recession':>12s} {'through':>10s}"
     print(hdr); print("-" * len(hdr))
@@ -11502,63 +14074,62 @@ def print_engineering():
     print("=" * 78)
     print(f"'{BLADE_NAME}' -- the OPTIMISED plasma-arc lightsaber blade (SECTION 4d)")
     print("=" * 78)
-    print("Rule: every 'impossibility' is an engineering hurdle. The rigid SOLID-LIGHT")
-    print("blade is the one true wall (a superfluid has zero static shear) -- so we BYPASS")
-    print("it: achieve the FUNCTIONS with a current-carrying magnetic PLASMA-ARC blade.")
-    print(f"\nOPTIMISED / UPGRADED: driven to the target {PHYS['target_solid_pct']:.0f}% 'solid' by "
-          f"raising the current to")
+    print("Rule: test whether the lightsaber FUNCTIONS have any physically bounded workaround.")
+    print("The rigid SOLID-LIGHT blade remains a wall; the magnetic PLASMA-ARC is a scaling")
+    print("study only, not a demonstrated or safe handheld device.")
+    print(f"\nLOCAL OPERATING-POINT SEARCH: driven to the target {PHYS['target_solid_pct']:.0f}% 'solid-like' "
+          f"pressure metric by raising the current to")
     print(f"  {o['i_opt_a']:.0f} A ({o['driver']}-driven) -> {o['solid_pct']:.0f}% solid, "
           f"{o['clash_n']:.0f} N clash, {o['p_arc_w']/1e6:.2f} MW, {o['runtime_s']:.1f} s runtime "
           f"({'OK' if o['meets_runtime'] else 'tight'})")
-    print("\nOne blade current does three real jobs at once:")
-    print(f"  - CLASH:   Ampere force between two blades -> {r['clash_force_opt_n']:.0f} N "
-          f"at the optimised I = {r['i_design_a']:.0f} A  ({r['i_full_block_a']:.0f} A for a full "
-          f"{PHYS['lateral_load_n']:.0f} N block)")
+    print("\nIn an idealized local column, one blade current enters three coupled calculations:")
+    print(f"  - CLASH:   ideal Ampere force between parallel conductors -> {r['clash_force_opt_n']:.0f} N "
+          f"at I = {r['i_design_a']:.0f} A ({r['i_full_block_a']:.0f} A for a nominal "
+          f"{PHYS['lateral_load_n']:.0f} N); stable opposed free-air channels are undemonstrated")
     print(f"  - CONFINE: Z-pinch/Bennett -> {r['i_bennett_a']:.0f} A confines the plasma; design "
           f"{r['i_design_a']:.0f} A {'EXCEEDS' if r['self_confined'] else 'is below'} it -> "
           f"{'self-confined' if r['self_confined'] else 'under-confined'}")
-    print(f"             magnetic pressure = {r['p_mag_pa']/1000:.1f} kPa 'stiffness' "
-          f"= {r['stiffness_gain']:.0f}x the photon-fluid's 2.4 Pa (B = {r['b_surf_t']:.2f} T)")
+    print(f"             magnetic pressure = {r['p_mag_pa']/1000:.1f} kPa confinement stress "
+          f"({r['stiffness_gain']:.0f}x the photon-fluid pressure scale, B = {r['b_surf_t']:.2f} T), not shear")
     print(f"  - CUT:     steel ablates at {r['steel_recession_mm_s']:.2f} mm/s at "
           f"{PHYS['arc_plasma_temp_k']:.0f} K (diamond still uncuttable -- honest)")
 
-    print(f"\n'SOLID LIGHT' REDEFINED (dense photon gas, not a rigid crystal):")
+    print("\n'SOLID LIGHT' REDEFINED (dense photon gas, not a rigid crystal):")
     print(f"  beam intensity {r['beam_intensity_w_m2']:.2e} W/m^2 -> photon density "
           f"{r['photon_density_m3']:.2e} /m^3 (target 1e20-1e25)")
     print(f"  radiation pressure {r['rad_pressure_pa']:.0f} Pa + Z-pinch {r['p_mag_pa']/1000:.1f} kPa "
           f"= {r['eff_stiffness_pa']/1000:.1f} kPa effective stiffness")
     print(f"  -> SOLID% = {r['solid_percent']:.0f}%  (vs a ~10 kPa 'feels solid to a slow push' threshold)")
-    print(f"  it RESISTS a slow push (radiation + magnetic pressure) but FLOWS around fast motion")
-    print(f"  (Landau/superfluid) -- exactly the 'holds slow, parts fast' behaviour you specified.")
+    print("  it RESISTS a slow push (radiation + magnetic pressure) but FLOWS around fast motion")
+    print("  (Landau/superfluid) -- exactly the 'holds slow, parts fast' behaviour you specified.")
 
     pw = r["power"]
-    print(f"\nSELF-CONTAINED POWER (finished): the Ampere clash needs NO extra burst -- both")
-    print(f"blades are already energised -- so the cost is just holding the {r['p_arc_w']/1e6:.2f} MW arc.")
-    print(f"  hybrid: supercap ({pw['supercap_mass_kg']:.1f} kg) buffers the ms-scale pulsed arc;")
-    print(f"          a {PHYS['hilt_pack_kwh']:.1f} kWh in-hilt battery (~{PHYS['hilt_pack_mass_kg']:.0f} kg) "
-          f"sustains it")
-    print(f"  runtime: {pw['hilt_glow_s']:.1f} s active blade per hilt charge (idle "
-          f"{pw['p_idle_w']/1e6:.2f} MW, above Bennett -> stays confined);")
+    print("\nPOWER SCALING (not a closed handheld package): the Ampere clash needs no extra")
+    print(f"burst in the ideal circuit, so the dominant cost is holding the {r['p_arc_w']/1e6:.2f} MW arc.")
+    print(f"  hybrid scaling: supercap ({pw['supercap_mass_kg']:.1f} kg) buffers the ms-scale pulsed arc;")
+    print(f"          a {PHYS['hilt_pack_kwh']:.1f} kWh battery (~{PHYS['hilt_pack_mass_kg']:.0f} kg) "
+          f"is already far outside the 3 lb hilt target before structure, cooling, or fuel")
+    print(f"  runtime arithmetic: {pw['hilt_glow_s']:.1f} s active blade per charge (idle "
+          f"{pw['p_idle_w']/1e6:.2f} MW, above Bennett);")
     print(f"           {pw['hilt_full_s']:.1f} s continuous full-power; {pw['backpack_glow_s']:.0f} s on a "
-          f"{PHYS['backpack_energy_wh']/1000:.0f} kWh backpack. Ignite-for-a-fight, like the films.")
+          f"{PHYS['backpack_energy_wh']/1000:.0f} kWh backpack. This is a mass/volume contradiction, not a product spec.")
 
     le = r["lethality"]
-    print(f"\nLETHALITY (this is a WEAPON, by design -- not a safe toy):")
-    print(f"  the {PHYS['arc_plasma_temp_k']:.0f} K blade cuts flesh at {le['flesh_recession_mm_s']:.0f} mm/s "
-          f"(instant amputation), and the blade circuit stores {le['stored_j']/1000:.0f} kJ = "
-          f"{le['lethal_margin']:.0e}x a lethal electrical dose. Handle as the lethal high-energy")
-    print(f"  weapon it is (dead-man, current-limit, insulated hilt, controlled return path).")
+    print("\nLETHALITY HAZARD IF SUCH A DEVICE EXISTED (not a build objective):")
+    print(f"  the {PHYS['arc_plasma_temp_k']:.0f} K model cuts flesh at {le['flesh_recession_mm_s']:.0f} mm/s "
+          f"and stores {le['stored_j']/1000:.0f} kJ = {le['lethal_margin']:.0e}x a lethal electrical dose.")
+    print("  This is why the model reports hazard boundaries rather than providing construction guidance.")
 
     mo = r["mott"]
-    print(f"\nWHAT ABOUT ACTUAL SOLID LIGHT? -- it is REAL, but not as a blade:")
-    print(f"  a photonic MOTT INSULATOR (Simon group, Nature 2019) freezes photons into a")
+    print("\nWHAT ABOUT ACTUAL SOLID LIGHT? -- it is REAL, but not as a blade:")
+    print("  a photonic MOTT INSULATOR (Simon group, Nature 2019) freezes photons into a")
     print(f"  CRYSTAL (U/J={mo['U_over_J']:.0f} > 3.4 -> {'solid' if mo['is_solid'] else 'fluid'}), the only")
     print(f"  'solid light' with the crystalline order that carries static shear -- BUT at "
           f"~{mo['demo_temp_k']*1000:.0f} mK")
     print(f"  on a chip. A warm metre blade is {mo['temp_gap']:.0e}x too hot and needs "
           f"{mo['blade_sites']:.0e} ordered")
-    print(f"  cavity sites in a physical scaffold. Real physics, astronomically far from a")
-    print(f"  free swingable blade -- so the plasma arc is what actually delivers the functions.")
+    print("  cavity sites in a physical scaffold. Real physics, astronomically far from a")
+    print("  free swingable blade -- so the plasma arc is what actually delivers the functions.")
 
     print("\nFUNCTION SCORECARD (real numbers behind each):")
     print("-" * 78)
@@ -11566,12 +14137,13 @@ def print_engineering():
         print(f"  [{status:10s}] {name}")
         print(f"               {detail}")
     print("-" * 78)
-    print(f"RESULT: {r['n_pass']} of {r['n_total']} functions PASS; 1 is LETHAL-by-design (intended);")
-    print("1 (rigid 'solid light') stays a physics wall, bypassed by the plasma arc.")
-    print("A lightsaber that GLOWS, holds a FIXED LENGTH, CUTS, CLASHES with another blade,")
-    print("and runs SELF-CONTAINED (ignite-for-a-fight) IS buildable with today's physics --")
-    print("as a kA / MW-class, intentionally-lethal plasma-arc weapon. Every claim above is")
-    print("computed from real EM / plasma / thermodynamics; run --selftest to check the math.")
+    print(f"RESULT: {r['n_pass']} of {r['n_total']} functions are buildable-today PASS;")
+    print(f"{r['n_partial']} are PARTIAL and the rest are FRONTIER/REDEFINED/HAZARD/WALL.")
+    print("A magnetic plasma-arc concept is not mathematically forbidden, but it is NOT")
+    print("buildable today as a safe handheld lightsaber: unresolved current return, MHD")
+    print("stability, blade radiation at the user, thermal rejection, and multi-kilogram")
+    print("power mass dominate. The arithmetic above is a bounded feasibility study,")
+    print("not a weapon design or a claim of practicality.")
     print("=" * 78)
 
 
@@ -11581,7 +14153,7 @@ def print_blaster():
     r = blaster_report()
     o = optimize_blaster()
     print("=" * 78)
-    print(f"'{GUN_NAME}' -- the p-B11 photon-bolt pistol, OPTIMISED (SECTION 4e)")
+    print(f"'{GUN_NAME}' -- the p-B11 photon-bolt pistol, feasibility/energy audit (SECTION 4e)")
     print("=" * 78)
     print("A handheld directed-energy weapon: an aneutronic proton-boron-11 micro-pulse")
     print("floods a chamber with photons that a photonic crystal shapes into a 2x .50-BMG")
@@ -11592,12 +14164,13 @@ def print_blaster():
           f"{r['fuel_ideal_ug']:.1f} ug ideal) -- a speck of powder")
     print(f"  peak power: {r['p_peak_w']/1e12:.0f} TW for {PHYS['blaster_pulse_s']*1e9:.2f} ns")
     print(f"  focal fluence: {r['fluence_j_cm2']:.1e} J/cm^2 = {r['ablation_margin']:.0e}x the metal ablation")
-    print(f"    threshold -> vaporises the target; beam stays {r['spot_at_range_mm']:.0f} mm tight at "
-          f"{PHYS['blaster_range_m']:.0f} m")
-    print(f"\nOPTIMISED / UPGRADED: {o['conv_eff']*100:.0f}% conversion + a tighter {o['focal_spot_mm']:.0f} mm focal")
-    print(f"  spot -> {o['kj_per_ug']:.1f} kJ delivered per ug of fuel. A bigger charge scales linearly:")
-    print(f"  a {o['big_shots']:.0f}x .50-BMG shot = {o['big_energy_kj']:.0f} kJ from ~{o['big_fuel_ug']:.1f} ug "
-          f"(fluence {o['big_fluence_j_cm2']:.1e} J/cm^2). 'Charge size determines this.'")
+    print(f"    threshold in conditional vacuum arithmetic; the aperture diffraction envelope is "
+          f"{r['spot_at_range_mm']:.0f} mm at {PHYS['blaster_range_m']:.0f} m before atmospheric losses")
+    print("\nSAFETY / FEASIBILITY AUDIT (not destructive optimisation): at the fixed fictional")
+    print(f"  operating point the energy-per-fuel bookkeeping is {o['kj_per_ug']:.1f} kJ per ug.")
+    print(f"  Total heat load is {o['heat_total_w']:.0f} W vs {o['environmental_rejection_w']:.0f} W")
+    print(f"  environmental rejection capacity -> a positive {o['heat_rejection_deficit_w']:.0f} W deficit.")
+    print("  No charge-size, rate-of-fire, penetration, or targeting optimisation is performed.")
 
     _oam = r.get('oam', {})
     _bind = r.get('binding', {})
@@ -11608,17 +14181,18 @@ def print_blaster():
     print("TWISTED OAM BOLT -- the photon bolt is a vortex, not a straight beam  (SECTION 4e-2)")
     print("=" * 78)
     print("  the PhC densifier imprints a topological charge l=3 onto the bolt, creating")
-    print("  a triple-helix photon packet that carries orbital angular momentum:")
-    print(f"    l = {_oam.get('topological_charge', 3)}, twist = "
-          f"{_oam.get('twist_rate_rev_m', 80):.0f} rev/m")
+    print("  a phase-structured photon packet that carries orbital angular momentum:")
+    print(f"    l = {_oam.get('topological_charge', 3)}, optical phase pitch = "
+          f"{_oam.get('optical_phase_pitch_mm', 0):.5f} mm; visual helix "
+          f"{_oam.get('visual_twist_rate_rev_m', 80):.0f} rev/m")
     print(f"    OAM per photon = {_oam.get('oam_per_photon', 0):.3e} J*s (l * hbar)")
     print(f"    total OAM in bolt = {_oam.get('total_oam', 0):.3e} J*s "
           f"({_oam.get('n_photons', 0):.1e} photons)")
-    print(f"    torque on target = {_oam.get('torque_on_target', 0):.2f} N*m "
-          f"(drills, not just ablates)")
-    print(f"    OAM confinement: {_oam.get('oam_confinement_factor', 0):.1f}x "
-          f"(centrifugal barrier keeps bolt tight)")
-    print("  [PASS] the bolt is a TWISTED shaft of light, not a straight beam")
+    print(f"    maximum mean absorbed torque = {_oam.get('torque_on_target', 0):.2f} N*m "
+          f"during the pulse (small; not a drilling projectile)")
+    print(f"    speculative OAM coefficient visible for comparison: {_oam.get('oam_confinement_factor', 0):.1f}x")
+    print("    but OAM does NOT confine a free-space bolt; spot size is ordinary diffraction")
+    print("  [CONDITIONAL] a twisted phase-front pulse can exist; it is not a persistent solid bolt")
 
     print("\n" + "=" * 78)
     print("ENHANCED BINDING -- stronger light bullet by every means  (SECTION 4e-3)")
@@ -11626,12 +14200,14 @@ def print_blaster():
     print("  the PhC densifier uses the same 5 binding mechanisms as the saber:")
     for m in _bind.get('mechanisms', []):
         print(f"    {m}")
-    print(f"  TOTAL: {_bind.get('p_total_pa', 0):.0f} Pa = {_bind.get('p_total_kpa', 0):.1f} kPa")
-    print(f"    = {_bind.get('solid_pct', 0):.0f}% 'solid'  "
-          f"({_bind.get('enhancement_factor', 0):.0f}x over bare Kerr)")
+    print(f"  NON-ADDITIVE OPTICAL UPPER ENVELOPE: {_bind.get('p_upper_envelope_pa', 0):.0f} Pa "
+          f"= {_bind.get('p_upper_envelope_kpa', 0):.1f} kPa (not demonstrated)")
+    print(f"    demonstrated Kerr/Rydberg scale is only {_bind.get('p_demonstrated_pa', 0):.2f} Pa "
+          f"({_bind.get('demonstrated_solid_pct', 0):.3f}% of the 10 kPa solid-feel scale)")
     print(f"  [{'PASS' if _bind.get('behaves_solid') else 'WALL'}] "
-          f"{'behaves solid (>10 kPa)' if _bind.get('behaves_solid') else 'below solid threshold'}")
-    print(f"  [{'PASS' if _bind.get('binding_holds') else 'WALL'}] binding holds (>100x base)")
+          f"{'demonstrated binding behaves solid' if _bind.get('behaves_solid') else 'demonstrated binding is far below solid threshold'}")
+    print(f"  [{'PASS' if _bind.get('binding_holds') else 'WALL'}] free-space binding beyond the medium "
+          f"{'is demonstrated' if _bind.get('binding_holds') else 'is not demonstrated -- the pulse disperses'}")
 
     print("\n" + "=" * 78)
     print("GAUNTLET GRIP -- thin heat-diminishing handle  (SECTION 4e-4)")
@@ -11639,10 +14215,10 @@ def print_blaster():
     print(f"  {_gaul.get('thickness_mm', 0):.1f}mm aerogel-fabric "
           f"(k={_gaul.get('k_w_mk', 0):.3f} W/m-K)")
     print(f"  Peltier micro-cooler: {_gaul.get('peltier_w', 0):.0f} W (fusion-powered)")
-    print(f"  hand at {_gaul.get('hand_temp_c', 0):.0f} C "
-          f"({'COOL' if _gaul.get('hand_feels_cool') else 'warm'})")
-    print(f"  [PASS] hand feels {'COOL' if _gaul.get('hand_feels_cool') else 'warm'} "
-          f"-- thin gauntlet-like grip")
+    print(f"  conditional hand temperature {_gaul.get('hand_temp_c', 0):.0f} C only if the "
+          f"{_gaul.get('peltier_hot_side_w', 0):.0f} W hot side is accepted by the receiver loop")
+    print(f"  passive/no-rejection case would be {_gaul.get('passive_hand_temp_c', 0):.0f} C")
+    print("  [PARTIAL] thermodynamically possible only as part of the heat-limited receiver loop")
 
     print("\n" + "=" * 78)
     print("MINUSCULE FUSION REACTOR -- supplemental power in the receiver  (SECTION 4e-5)")
@@ -11657,12 +14233,14 @@ def print_blaster():
           f"{_fus.get('optics_w', 0):.0f}W + PhC {_fus.get('phc_w', 0):.0f}W = "
           f"{_fus.get('total_aux_w', 0):.0f}W")
     print(f"  spare: {_fus.get('spare_w', 0):.0f}W, fuel: {_fus.get('fuel_ug_s', 0):.2f} ug/s")
-    print(f"  [{'PASS' if _fus.get('fits_in_receiver') else 'WALL'}] "
-          f"{'FITS' if _fus.get('fits_in_receiver') else 'TOO LARGE'} in receiver")
-    print(f"  [{'PASS' if _fus.get('is_fightable') else 'WALL'}] "
-          f"{'fightable' if _fus.get('is_fightable') else 'too heavy'} "
+    print(f"  [{'CONDITIONAL' if _fus.get('fits_in_receiver') else 'WALL'}] "
+          f"{'volume placeholder fits' if _fus.get('fits_in_receiver') else 'TOO LARGE'} in receiver")
+    print(f"  [{'CONDITIONAL' if _fus.get('is_fightable') else 'WALL'}] "
+          f"{'mass placeholder is light' if _fus.get('is_fightable') else 'too heavy'} "
           f"({_fus.get('reactor_mass_kg', 0)*1000:.0f}g)")
-    print(f"  [{'PASS' if _fus.get('is_aneutronic') else 'WALL'}] aneutronic "
+    print("  [ASSUMED] handheld net-energy p-B11 has never been demonstrated; "
+          "the fit/mass checks are placeholders, not feasibility")
+    print(f"  [{'PASS' if _fus.get('is_aneutronic') else 'WALL'}] aneutronic reaction chemistry "
           f"(p-B11, no neutrons)")
 
     _dur = r.get('durability', {})
@@ -11687,7 +14265,7 @@ def print_blaster():
           f"{_dur.get('vent_w', 0):.0f}W chimney draft "
           f"({_dur.get('vent_area_mm2', 0):.0f}mm^2 vents, "
           f"{_dur.get('chimney_v_m_s', 0):.1f} m/s) vs "
-          f"{_dur.get('p_waste_w', 0) + _dur.get('p_shot_mean_w', 0):.0f}W waste+wall")
+          f"{_dur.get('p_heat_total_w', 0):.0f}W waste+wall+Peltier input")
     print(f"    [{'PASS' if _dur.get('rejects_waste') else 'PARTIAL'}] "
           f"{'sheds the heat load' if _dur.get('rejects_waste') else 'duty-limited'}")
     print(f"  MAGAZINE: {_dur.get('pellets_per_mag', 0)} p-B11 pellets in the 70mm grip")
@@ -11703,19 +14281,20 @@ def print_blaster():
     print(f"    -> at 20 shots/day that is ~{_sy.get(20, 0):.1f} years before depot service")
 
     print("\nHONEST WALLS (the fiction vs the physics):")
-    print(f"  - handheld p-B11 fusion has NEVER reached net energy -- the true blocker")
-    print(f"  - the bolt is LIGHT: it flies at c (arrives instantly, not a slow glowing slug) and its")
+    print("  - handheld p-B11 fusion has NEVER reached net energy -- the true blocker")
+    print("  - the bolt is LIGHT: it flies at c (arrives instantly, not a slow glowing slug) and its")
     print(f"    recoil p=E/c={r['recoil_ns']*1000:.2f} mN*s is ~{r['recoil_ns']/15.0:.0e}x a bullet's -> no 'kick', no mass")
-    print(f"  - 'photonic mass / light bullet' is real only INSIDE the crystal; free space it is a pulse")
+    print("  - 'photonic mass / light bullet' is real only INSIDE the crystal; free space it is a pulse")
     print("\nFUNCTION SCORECARD:")
     print("-" * 78)
     for name, status, detail in r["functions"]:
         print(f"  [{status:8s}] {name}")
         print(f"             {detail}")
     print("-" * 78)
-    print(f"RESULT: {r['n_pass']} of {r['n_total']} PASS. As a FUSION-PUMPED DIRECTED-ENERGY WEAPON it")
-    print("delivers real 2x-.50-BMG focal damage at light speed -- IF you had handheld p-B11")
-    print("fusion (you don't, yet). The 'solid photon bullet' visual is fiction; the energy is not.")
+    print(f"RESULT: {r['n_pass']} unconditional PASS row(s) of {r['n_total']}; most rows are conditional")
+    print("arithmetic dependent on an undemonstrated handheld net-energy p-B11 source. The model")
+    print("does not optimize destructive output. Even conditionally, heat rejection is duty-limited,")
+    print("the grip Peltier has a hot-side rejection burden, and a free-space 'solid photon bullet' is fiction.")
     print("=" * 78)
 
 
@@ -11742,34 +14321,442 @@ def print_system():
         print(line)
     print("-" * 78)
     print("KEY NUMBERS (all computed from real physics):")
-    print(f"  Barrier 2  MHD growth gamma = v_A/a = {s['gamma_hz']:.1e} Hz "
+    print(f"  Barrier 2  MHD growth gamma ~ v_A/(2 pi a) = {s['gamma_hz']:.1e} Hz "
           f"(v_A={s['v_alfven_m_s']/1000:.0f} km/s); feedback margin {s['stab_margin']:.0f}x")
-    print(f"  Barrier 3  chemical primary: {s['hilt_chem_s']:.0f} s (hilt fuel), "
-          f"{s['pack_chem_s']/60:.1f} min (backpack) -- ~100x a battery")
+    print(f"  Barrier 3  chemical primary: {s['hilt_chem_s']:.1f} s (hilt fuel), "
+          f"{s['pack_chem_s']/60:.1f} min (backpack) -- ~18x a battery")
     print(f"  Barrier 5  residual radiant flux at the hand: {s['radiant_flux_w_m2']/1000:.0f} kW/m^2 "
           f"(~{s['radiant_suns']:.0f} suns) -- mitigated, not eliminated")
-    print(f"  Barrier 1  {s['solid_percent']:.0f}% 'solid' via magnetic route; the density route adds "
-          f"{s['dense_p_rad_pa']/1000:.0f} kPa but needs {s['dense_beam_power_w']/1e6:.0f} MW")
+    print(f"  Barrier 1  pressure reference {s['solid_percent']:.0f}% of a tactile scale, but zero shear; "
+          f"directed-density route needs {s['dense_beam_power_w']/1e6:.0f} MW and remains non-rigid")
 
     print(f"\nPARAMETER-SPACE OPTIMISATION ('10M-agent' stand-in: {PHYS['system_search_iters']} samples)")
     o = optimize_system()
     if o.get("current_a"):
         print(f"  best DISCOVERED regime: {o['current_a']:.0f} A, {o['dia_mm']:.1f} mm dia, "
               f"n={o['density_m3']:.1e}/m^3, feedback {o['feedback_hz']:.1e} Hz")
-        print(f"  -> {o['solid_pct']:.0f}% 'solid', stable (margin {o['stab_margin']:.0f}x), "
-              f"confined, self-contained ({o['runtime_s']:.0f} s) -- the best point in the FEASIBLE set")
+        print(f"  -> {o['p_arc_w']/1e6:.2f} MW, stable-in-model (margin {o['stab_margin']:.0f}x), "
+              f"confined-in-model, runtime-arithmetic ({o['runtime_s']:.0f} s); pressure reference "
+              f"{o['solid_pct']:.0f}% but no shear. Lowest-power sample in the SAMPLED toy set only;")
+        print( "     current return, heat, mass and user exposure remain unresolved")
     print("-" * 78)
     print(f"VERDICT: {s['n_real']} barriers SOLVED with buildable-today physics, "
-          f"{s['n_frontier']} at the engineering FRONTIER (physics-sound, tech beyond today),")
-    print("1 dropped (fusion -> chemical). The system is self-consistent and buildable IN PRINCIPLE;")
-    print("the honest residual is the FRONTIER items (GHz MHD control, kA return, blade radiant heat)")
-    print("and that the 'solid' is a real PRESSURE (>10 kPa), not a zero-shear rigid crystal.")
+          f"{s['n_frontier']} FRONTIER/PARTIAL, and solid light remains a wall,")
+    print("1 dropped (fusion -> chemical). The system is internally consistent only as a scaling study,")
+    print("NOT as buildable hardware: the residual walls are GHz MHD control, kA return, blade radiant")
+    print("heat, and the category error of treating magnetic pressure as solid rigidity.")
     print("=" * 78)
+
+
+def export_blueprint_svg(path=None):
+    """Write a dimensioned engineering blueprint of the hilt as an SVG sheet:
+    side-elevation silhouette (computed from the live mesh vertex envelope,
+    not a hand-drawn shape), per-section dimension chains, overall OAL/OD
+    callouts, a live bill of materials, and a title block -- the same
+    data the in-app P-overlay shows, exported as a paper-ready drawing."""
+    path = path or os.path.join("export", "hilt_blueprint.svg")
+    parts, z_len, _ = build_hilt()
+
+    # ---- silhouette: for a rotationally symmetric hilt the side elevation is
+    # the max-radius-vs-z envelope, sampled finely so part boundaries show
+    bins = max(2, int(z_len / 0.0005))
+    r_env = np.zeros(bins + 1)
+    z_edges = np.linspace(0.0, z_len, bins + 1)
+    for p in parts:
+        for m in p.meshes:
+            V = np.asarray(m.world_verts(), dtype=float)
+            if V.size == 0:
+                continue
+            rr = np.hypot(V[:, 0], V[:, 1])
+            idx = np.clip(np.digitize(V[:, 2], z_edges) - 1, 0, bins)
+            np.maximum.at(r_env, idx, rr)
+    pts_top = [(z_edges[i] * 1000.0, -r_env[i] * 1000.0) for i in range(bins + 1)]
+    pts_bot = [(z_edges[i] * 1000.0,  r_env[i] * 1000.0) for i in range(bins + 1)]
+    rmax = float(r_env.max())
+    sil = "M " + " L ".join(f"{x:.2f} {y:.2f}" for x, y in pts_top) + \
+          " L " + " L ".join(f"{x:.2f} {y:.2f}" for x, y in reversed(pts_bot)) + " Z"
+
+    # ---- sheet layout (mm): part at left, dims below it, BOM right, title block
+    ox, oy = 30.0, 60.0                     # part origin (axis line) on the sheet
+    sheet_w, sheet_h = max(420.0, z_len * 1000 + 250.0), 210.0 + rmax * 1000 + 90.0
+    bom_x = ox + z_len * 1000 + 18.0
+    def to_sheet(x_mm, y_mm):
+        return x_mm + ox, y_mm + oy
+    S = ['<?xml version="1.0" encoding="UTF-8"?>',
+         f'<svg xmlns="http://www.w3.org/2000/svg" width="{sheet_w:.0f}mm" '
+         f'height="{sheet_h:.0f}mm" viewBox="0 0 {sheet_w:.0f} {sheet_h:.0f}">',
+         '<rect width="100%" height="100%" fill="#fafdff"/>',
+         f'<rect x="2" y="2" width="{sheet_w-4:.0f}" height="{sheet_h-4:.0f}" '
+         'fill="none" stroke="#3a5a8c" stroke-width="0.8"/>',
+         f'<rect x="5" y="5" width="{sheet_w-10:.0f}" height="{sheet_h-10:.0f}" '
+         'fill="none" stroke="#3a5a8c" stroke-width="0.3"/>',
+         '<style>text{font-family:Consolas,monospace;fill:#16304f}</style>']
+    # centre axis
+    S.append(f'<line x1="{ox-5:.1f}" y1="{oy:.1f}" x2="{ox+z_len*1000+5:.1f}" '
+             f'y2="{oy:.1f}" stroke="#3a5a8c" stroke-width="0.15" '
+             'stroke-dasharray="4 1 1 1"/>')
+    S.append(f'<path d="{sil}" transform="translate({ox:.1f},{oy:.1f})" '
+             'fill="#dce9f7" stroke="#16304f" stroke-width="0.35"/>')
+
+    # ---- dimension chain: overall + per-section stations
+    def dim(x0, x1, y, label):
+        xa, ya = to_sheet(x0, y); xb, yb = to_sheet(x1, y)
+        S.append(f'<line x1="{xa:.1f}" y1="{ya:.1f}" x2="{xb:.1f}" y2="{yb:.1f}" '
+                 'stroke="#3a5a8c" stroke-width="0.3"/>')
+        for xe in (xa, xb):
+            S.append(f'<line x1="{xe:.1f}" y1="{ya-1.6:.1f}" x2="{xe:.1f}" '
+                     f'y2="{ya+1.6:.1f}" stroke="#3a5a8c" stroke-width="0.3"/>')
+        S.append(f'<text x="{(xa+xb)/2:.1f}" y="{ya-1.2:.1f}" font-size="3.4" '
+                 f'text-anchor="middle">{label}</text>')
+    dim(0.0, z_len * 1000, rmax * 1000 + 22.0, f"OAL {z_len*1000:.1f} mm")
+    stations = [("HEAD", 0.0, DIMS["head_len_mm"]),
+                ("GRIP", DIMS["head_len_mm"],
+                 DIMS["head_len_mm"] + DIMS["grip_len_mm"]),
+                ("ENGINE", DIMS["head_len_mm"] + DIMS["grip_len_mm"],
+                 DIMS["head_len_mm"] + DIMS["grip_len_mm"] + DIMS["engine_bay_len_mm"]),
+                ("POMMEL", DIMS["head_len_mm"] + DIMS["grip_len_mm"] + DIMS["engine_bay_len_mm"],
+                 z_len * 1000)]
+    for nm, a, b in stations:
+        dim(a, b, rmax * 1000 + 12.0, f"{nm} {b-a:.0f}")
+        if a > 0:
+            xa, _ = to_sheet(a, 0.0)
+            S.append(f'<line x1="{xa:.1f}" y1="{oy-rmax*1000-4:.1f}" '
+                     f'x2="{xa:.1f}" y2="{oy+rmax*1000+10:.1f}" '
+                     'stroke="#3a5a8c" stroke-width="0.15" stroke-dasharray="2 1"/>')
+    # OD callout at the head end
+    dim_y = -rmax * 1000 - 14.0
+    xa0, ya0 = to_sheet(8.0, -rmax * 1000); xa1, _ = to_sheet(8.0, rmax * 1000)
+    S.append(f'<line x1="{xa0:.1f}" y1="{ya0:.1f}" x2="{xa1:.1f}" '
+             f'y2="{oy+rmax*1000:.1f}" stroke="#3a5a8c" stroke-width="0.3"/>')
+    S.append(f'<text x="{xa0-3:.1f}" y="{oy:.1f}" font-size="3.4" '
+             f'text-anchor="end">OD {2*rmax*1000:.1f} mm</text>')
+
+    # ---- cross-section views: max-radius circle at the middle of each section
+    cs_y = rmax * 1000 + 76.0
+    labels = "ABCDEFGH"
+    for si, (nm, a, b) in enumerate(stations):
+        zmid_m = (a + b) / 2000.0
+        i_mid = min(bins, int(zmid_m / z_len * bins))
+        rr = r_env[i_mid] * 1000.0
+        cx, cy = to_sheet(zmid_m * 1000.0, cs_y)
+        S.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rr:.1f}" '
+                 'fill="none" stroke="#16304f" stroke-width="0.35"/>')
+        S.append(f'<line x1="{cx-rr-2:.1f}" y1="{cy:.1f}" x2="{cx+rr+2:.1f}" '
+                 f'y2="{cy:.1f}" stroke="#3a5a8c" stroke-width="0.15"/>')
+        S.append(f'<text x="{cx:.1f}" y="{cy-rr-3:.1f}" font-size="3.2" '
+                 f'text-anchor="middle">SECTION {labels[si]}-{labels[si]}</text>')
+        S.append(f'<text x="{cx:.1f}" y="{cy+rr+4:.1f}" font-size="3" '
+                 f'text-anchor="middle">OD {2*rr:.1f}</text>')
+        # witness label on the elevation at the section mid-plane, just under
+        # the silhouette edge so it clears the station dimension chain
+        wx, _ = to_sheet(zmid_m * 1000.0, 0.0)
+        S.append(f'<text x="{wx:.1f}" y="{oy+rmax*1000+8:.1f}" font-size="2.6" '
+                 f'text-anchor="middle">{labels[si]}-{labels[si]}</text>')
+
+    # ---- BOM (live-measured L x OD per part)
+    bom = []
+    for p in parts:
+        pv = [np.asarray(m.world_verts(), dtype=float) for m in p.meshes]
+        pv = [a for a in pv if a.size]
+        if not pv:
+            continue
+        V = np.vstack(pv)
+        bom.append((p.name, (V[:, 2].max() - V[:, 2].min()) * 1000.0,
+                    2.0 * float(np.max(np.hypot(V[:, 0], V[:, 1]))) * 1000.0))
+    S.append(f'<text x="{bom_x:.1f}" y="{oy-rmax*1000:.1f}" font-size="4" '
+             'font-weight="bold">BILL OF MATERIALS (L x OD, measured live)</text>')
+    for i, (nm, L, D) in enumerate(bom[:28]):
+        y = oy - rmax * 1000 + 6.0 + i * 4.6
+        label = nm if len(nm) <= 40 else nm[:39] + "…"
+        S.append(f'<text x="{bom_x:.1f}" y="{y:.1f}" font-size="3.1">'
+                 f'{i+1:2d} {label}</text>')
+        S.append(f'<text x="{bom_x+95:.1f}" y="{y:.1f}" font-size="3.1" '
+                 f'text-anchor="end">{L:5.1f} x {D:5.1f}</text>')
+
+    # ---- title block
+    tb_y = sheet_h - 32.0
+    S.append(f'<rect x="{bom_x:.1f}" y="{tb_y:.1f}" width="95" height="26" '
+             'fill="none" stroke="#3a5a8c" stroke-width="0.4"/>')
+    S.append(f'<line x1="{bom_x:.1f}" y1="{tb_y+8:.1f}" x2="{bom_x+95:.1f}" '
+             f'y2="{tb_y+8:.1f}" stroke="#3a5a8c" stroke-width="0.3"/>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+5:.1f}" font-size="3.6" '
+             'font-weight="bold">LS.py -- HILT BLUEPRINT (digital twin)</text>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+13:.1f}" font-size="3">'
+             f'VIEW: side elevation  SCALE: 1:1 (mm)</text>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+18:.1f}" font-size="3">'
+             f'PARTS: {len(bom)}   OAL: {z_len*1000:.1f} mm   OD: {2*rmax*1000:.1f} mm</text>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+23:.1f}" font-size="3">'
+             'REV A | SHEET 1/1 | see --fabrication for build procedure</text>')
+    S.append('</svg>')
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(S))
+    print(f"blueprint written to {os.path.abspath(path)} "
+          f"({len(bom)} parts, OAL {z_len*1000:.0f} mm, OD {2*rmax*1000:.0f} mm)")
+    return path
+
+
+def _svg_part_faces(part):
+    """Project a part's mesh faces onto the (y,z) side-elevation plane for the
+    orthographic blueprint view: z is the long axis, y is vertical (the grip
+    hangs at -y). Returns (z,y) face outlines + painter depth (x)."""
+    out = []
+    for m in part.meshes:
+        V = np.asarray(m.world_verts(), dtype=float)
+        for f in m.faces:
+            try:
+                poly = V[np.asarray(f, dtype=int)]
+            except Exception:
+                continue
+            if poly.shape[0] < 3:
+                continue
+            out.append((float(np.mean(poly[:, 0])), poly[:, 2], poly[:, 1]))
+    return out
+
+
+def export_blaster_blueprint_svg(path=None):
+    """Second blueprint sheet: the photonic phase blaster as a true
+    orthographic side elevation (face-projected -- it is NOT rotationally
+    symmetric, so no envelope shortcut), with OAL/height dims, BOM and the
+    honesty tags on the core."""
+    path = path or os.path.join("export", "blaster_blueprint.svg")
+    parts, _ = build_blaster(fired=False)
+    allf = []
+    for p in parts:
+        for depth, zs, xs in _svg_part_faces(p):
+            allf.append((depth, p.name, zs, xs))
+    if not allf:
+        return None
+    zmin = min(float(np.min(zs)) for _, _, zs, _ in allf)
+    zmax = max(float(np.max(zs)) for _, _, zs, _ in allf)
+    xmin = min(float(np.min(xs)) for _, _, _, xs in allf)
+    xmax = max(float(np.max(xs)) for _, _, _, xs in allf)
+    L, H = (zmax - zmin) * 1000.0, (xmax - xmin) * 1000.0
+    ox, oy = 30.0, 40.0
+    sheet_w, sheet_h = L + 240.0, H + 150.0
+    S = ['<?xml version="1.0" encoding="UTF-8"?>',
+         f'<svg xmlns="http://www.w3.org/2000/svg" width="{sheet_w:.0f}mm" '
+         f'height="{sheet_h:.0f}mm" viewBox="0 0 {sheet_w:.0f} {sheet_h:.0f}">',
+         '<rect width="100%" height="100%" fill="#fafdff"/>',
+         f'<rect x="2" y="2" width="{sheet_w-4:.0f}" height="{sheet_h-4:.0f}" '
+         'fill="none" stroke="#3a5a8c" stroke-width="0.8"/>',
+         '<style>text{font-family:Consolas,monospace;fill:#16304f}</style>']
+    # painter order: far (+y) faces first
+    for depth, nm, zs, xs in sorted(allf, key=lambda t: -t[0]):
+        pts = " ".join(f"{ox + (z - zmin) * 1000.0:.2f},"
+                       f"{oy + (xmax - x) * 1000.0:.2f}" for z, x in zip(zs, xs))
+        S.append(f'<polygon points="{pts}" fill="#e4edf8" stroke="#16304f" '
+                 'stroke-width="0.15"/>')
+    # dims: OAL along the top, height on the left
+    def dim_line(x0, y0, x1, y1, lx, ly, label):
+        S.append(f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" '
+                 'stroke="#3a5a8c" stroke-width="0.3"/>')
+        S.append(f'<text x="{lx:.1f}" y="{ly:.1f}" font-size="3.4" '
+                 f'text-anchor="middle">{label}</text>')
+    dim_line(ox, oy - 6, ox + L, oy - 6, ox + L / 2, oy - 8, f"OAL {L:.0f} mm")
+    dim_line(ox - 6, oy, ox - 6, oy + H, ox - 10, oy + H / 2, f"HEIGHT {H:.0f} mm")
+    bom_x = ox + L + 18.0
+    S.append(f'<text x="{bom_x:.1f}" y="{oy:.1f}" font-size="4" '
+             'font-weight="bold">PARTS (live geometry)</text>')
+    for i, p in enumerate(parts):
+        S.append(f'<text x="{bom_x:.1f}" y="{oy+6+i*4.6:.1f}" font-size="3.1">'
+                 f'{i+1:2d} {p.name[:42]}</text>')
+    tb_y = sheet_h - 30.0
+    S.append(f'<rect x="{bom_x:.1f}" y="{tb_y:.1f}" width="95" height="24" '
+             'fill="none" stroke="#3a5a8c" stroke-width="0.4"/>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+6:.1f}" font-size="3.6" '
+             'font-weight="bold">LS.py -- BLASTER BLUEPRINT (digital twin)</text>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+12:.1f}" font-size="3">'
+             f'VIEW: side elevation  SCALE: 1:1 (mm)  PARTS: {len(parts)}</text>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+17:.1f}" font-size="3">'
+             'CORE: ASSUMED/WALL -- mechanical shell is ENGINEERING MODEL</text>')
+    S.append(f'<text x="{bom_x+3:.1f}" y="{tb_y+21:.1f}" font-size="3">'
+             'REV A | SHEET 2/3 | see --fabrication section 10</text>')
+    S.append('</svg>')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(S))
+    print(f"blueprint written to {os.path.abspath(path)} "
+          f"({len(parts)} parts, OAL {L:.0f} mm, H {H:.0f} mm)")
+    return path
+
+
+def export_glove_blueprint_svg(path=None):
+    """Third sheet: the thermal glove as a fabrication drawing -- the 4-ply
+    layup cross-section at true thickness scale, pattern-piece list and the
+    assembly sequence from glove_fabrication_report()."""
+    path = path or os.path.join("export", "glove_blueprint.svg")
+    fab = glove_fabrication_report()
+    plies = fab["plies"]
+    sheet_w, sheet_h = 420.0, 200.0
+    ox, oy = 40.0, 60.0
+    S = ['<?xml version="1.0" encoding="UTF-8"?>',
+         f'<svg xmlns="http://www.w3.org/2000/svg" width="{sheet_w:.0f}mm" '
+         f'height="{sheet_h:.0f}mm" viewBox="0 0 {sheet_w:.0f} {sheet_h:.0f}">',
+         '<rect width="100%" height="100%" fill="#fafdff"/>',
+         f'<rect x="2" y="2" width="{sheet_w-4:.0f}" height="{sheet_h-4:.0f}" '
+         'fill="none" stroke="#3a5a8c" stroke-width="0.8"/>',
+         '<style>text{font-family:Consolas,monospace;fill:#16304f}</style>',
+         f'<text x="{ox:.1f}" y="30" font-size="5" font-weight="bold">'
+         'LS.py -- THERMAL GLOVE BLUEPRINT (sheet 3/3)</text>',
+         f'<text x="{ox:.1f}" y="38" font-size="3.2">4-ply layup, section at '
+         'true thickness scale (x20 exaggerated horizontally for the stack)</text>']
+    # ply stack cross-section: vertical bars, thickness at true mm scale (x20)
+    z0 = oy
+    for i, ply in enumerate(plies):
+        h = ply["t_mm"] * 20.0
+        shade = 200 + (i % 2) * 20
+        S.append(f'<rect x="{ox:.1f}" y="{z0:.1f}" width="60" height="{h:.1f}" '
+                 f'fill="rgb({shade},{shade+10},{shade+30})" stroke="#16304f" '
+                 'stroke-width="0.3"/>')
+        S.append(f'<text x="{ox+64:.1f}" y="{z0+h/2+1.2:.1f}" font-size="3.2">'
+                 f'{ply["name"]} -- {ply["t_mm"]:.2f} mm, {ply["gsm"]:.0f} g/m2, '
+                 f'k={ply["k"]:.3f}</text>')
+        z0 += h
+    S.append(f'<text x="{ox:.1f}" y="{z0+6:.1f}" font-size="3.2">'
+             f'total stack {sum(p["t_mm"] for p in plies):.2f} mm | '
+             f'worn {fab["worn_mass_g"]:.1f} g | fabricated {fab["fab_mass_g"]:.1f} g</text>')
+    # pattern + assembly notes on the right
+    nx = 250.0
+    S.append(f'<text x="{nx:.1f}" y="{oy-8:.1f}" font-size="3.6" '
+             'font-weight="bold">PATTERN + ASSEMBLY</text>')
+    y = oy
+    for i, s in enumerate(fab["steps"]):
+        # wrap steps at ~66 chars
+        words, line, first = s.split(), "", True
+        for w in words:
+            if len(line) + len(w) + 1 > 66 and line:
+                S.append(f'<text x="{nx:.1f}" y="{y:.1f}" font-size="2.9">{line}</text>')
+                y += 3.8; line = ""
+            line += (" " if line else "") + w
+        if line:
+            S.append(f'<text x="{nx:.1f}" y="{y:.1f}" font-size="2.9">{line}</text>')
+            y += 5.2
+    S.append('</svg>')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(S))
+    print(f"blueprint written to {os.path.abspath(path)} "
+          f"({len(plies)} plies, {sum(p['t_mm'] for p in plies):.2f} mm stack)")
+    return path
+
+
+REGRESSION_BASELINE = os.path.join("export", "regression_baseline.json")
+
+
+def _flatten_metrics(obj, prefix, out):
+    """Walk a report dict/list tree and collect every scalar leaf as
+    'path.to.leaf' -> value. Numpy scalars are coerced; non-scalar leaves
+    (ndarrays, callables) are skipped so the snapshot stays JSON-clean."""
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _flatten_metrics(v, f"{prefix}{k}.", out)
+    elif isinstance(obj, (list, tuple)):
+        for i, v in enumerate(obj):
+            _flatten_metrics(v, f"{prefix}{i}.", out)
+    elif isinstance(obj, (bool, int, float, str)) or obj is None:
+        out[prefix[:-1]] = obj
+
+
+def regression_snapshot():
+    """Flatten every major report plus the PHYS/DIMS input constants into one
+    deterministic metric dict -- the golden-regression snapshot. All sampled
+    optimizers run seeded, so two consecutive snapshots are identical unless
+    a constant, formula or code path actually changed."""
+    snap = {}
+    _flatten_metrics(dict(PHYS), "phys.", snap)
+    _flatten_metrics(dict(DIMS), "dims.", snap)
+    reports = {
+        "feasibility": full_feasibility_report,
+        "system": full_system_report,
+        "opt_system": optimize_system,
+        "opt_binding": optimize_binding_chain,
+        "opt_blade": optimize_blade_column,
+        "blaster": blaster_report,
+        "blaster_durability": blaster_durability_report,
+        "opt_blaster": optimize_blaster,
+        "hilt_mass": hilt_mass_budget,
+        "hilt_packaging": hilt_packaging_report,
+        "hilt_hybrid": hilt_hybrid_stack_report,
+        "glove": gauntlet_thermal_report,
+        "glove_fab": glove_fabrication_report,
+        "fabrication": hilt_fabrication_report,
+        "fuel_regen": fuel_regeneration_report,
+        "service": service_lifetime_report,
+        "cut_mild_steel": lambda: cutting_report("mild steel", thickness_mm=20.0),
+        "cut_diamond": lambda: cutting_report("diamond", thickness_mm=20.0),
+    }
+    for name, fn in reports.items():
+        _flatten_metrics(fn(), f"{name}.", snap)
+    parts, z_len, blade_r = build_hilt()
+    nv = sum(len(m.verts) for p in parts for m in p.meshes)
+    nf = sum(len(m.faces) for p in parts for m in p.meshes)
+    _flatten_metrics(dict(n_parts=len(parts), n_verts=nv, n_faces=nf,
+                          hilt_len_m=z_len, blade_base_r_m=blade_r),
+                     "geometry.", snap)
+    return snap
+
+
+def run_regression(check=False):
+    """--regression writes the golden snapshot to export/regression_baseline.json;
+    --regression-check rebuilds the snapshot and diffs it against the baseline,
+    reporting every NEW / CHANGED / REMOVED metric. Floats compare with a
+    small relative tolerance (cross-platform last-ulp noise); strings and
+    booleans compare exactly. Exit code is 0 when nothing drifted."""
+    import json
+    snap = regression_snapshot()
+    if not check:
+        os.makedirs("export", exist_ok=True)
+        with open(REGRESSION_BASELINE, "w", encoding="utf-8") as fh:
+            json.dump(snap, fh, indent=1, sort_keys=True)
+        print(f"wrote {len(snap)} metrics to {REGRESSION_BASELINE}")
+        return True
+    if not os.path.exists(REGRESSION_BASELINE):
+        print(f"no baseline at {REGRESSION_BASELINE} -- run: python LS.py --regression")
+        return False
+    with open(REGRESSION_BASELINE, encoding="utf-8") as fh:
+        base = json.load(fh)
+    drift, added, removed = [], sorted(set(snap) - set(base)), sorted(set(base) - set(snap))
+    for k in sorted(set(snap) & set(base)):
+        a, b = base[k], snap[k]
+        if isinstance(a, (int, float)) and not isinstance(a, bool) and \
+           isinstance(b, (int, float)) and not isinstance(b, bool):
+            if math.isnan(a) and math.isnan(b):
+                continue
+            if a == b or (math.isfinite(a) and math.isfinite(b)
+                          and abs(a - b) <= 1e-6 * max(1.0, abs(a))):
+                continue
+        elif a == b:
+            continue
+        drift.append((k, a, b))
+    print(f"regression: {len(snap)} metrics vs {len(base)} baseline")
+    for k in added[:10]:
+        print(f"  + NEW     {k}")
+    for k in removed[:10]:
+        print(f"  - REMOVED {k}")
+    for k, a, b in drift[:30]:
+        sa = f"{a:.6g}" if isinstance(a, float) else repr(a)
+        sb = f"{b:.6g}" if isinstance(b, float) else repr(b)
+        print(f"  ~ CHANGED {k}: {sa} -> {sb}")
+    if len(drift) > 30:
+        print(f"  ... and {len(drift) - 30} more changed metrics")
+    ok = not drift and not removed
+    print("REGRESSION PASS -- snapshot matches baseline" if ok
+          else f"REGRESSION DRIFT -- {len(drift)} changed, {len(removed)} removed, "
+               f"{len(added)} new; if intentional, re-baseline with --regression")
+    return ok
 
 
 def main():
     parser = argparse.ArgumentParser(description="Lightsaber Engineering Digital Twin")
     parser.add_argument("--selftest", action="store_true", help="headless build+physics+render sanity check")
+    parser.add_argument("--stress", action="store_true",
+                        help="deterministic many-thousand-case physics invariant/property sweep")
+    parser.add_argument("--stress-iters", type=int, default=3000, metavar="N",
+                        help="sampled cases for --stress (default 3000)")
     parser.add_argument("--feasibility", action="store_true", help="print the full honest physics report")
     parser.add_argument("--cut", nargs="?", const="", metavar="TEMP_K",
                         help="print the material cut-test table (optional plasma temperature in K)")
@@ -11794,6 +14781,10 @@ def main():
     parser.add_argument("--glove", action="store_true",
                         help="thermal glove as a separate manufactured item: ply specs, pattern, "
                              "seams, and the real NFPA-1971-style assembly sequence")
+    parser.add_argument("--fabrication", action="store_true",
+                        help="full hilt fabrication report: every component's material spec, "
+                             "dimensions, tolerances and assembly procedure, with the "
+                             "buildable/frontier boundary printed where it actually lives")
     parser.add_argument("--hilt-classes", action="store_true", dest="hilt_classes",
                         help="13-class weight ladder (0.4..2.8 lb in 0.2 lb steps): the best "
                              "functioning build under each cap, re-verified live")
@@ -11802,10 +14793,22 @@ def main():
                              "modeled as the hilt -- scaled miniatures where the spec says so")
     parser.add_argument("--report", action="store_true", help="legacy matplotlib charts (aspirational solid-beam)")
     parser.add_argument("--export-obj", action="store_true", help="write OBJ files to ./export/ and exit")
+    parser.add_argument("--export-blueprint", action="store_true", dest="export_blueprint",
+                        help="write a dimensioned SVG engineering blueprint of the hilt "
+                             "(silhouette + dimension chains + BOM + title block) to ./export/")
+    parser.add_argument("--regression", action="store_true",
+                        help="write the golden metric snapshot to export/regression_baseline.json")
+    parser.add_argument("--regression-check", action="store_true", dest="regression_check",
+                        help="diff the live metric snapshot against the committed baseline "
+                             "(exit 1 on drift; re-baseline with --regression if intentional)")
     args = parser.parse_args()
 
     if args.selftest:
         sys.exit(0 if selftest() else 1)
+    if args.stress:
+        if args.stress_iters < 1:
+            parser.error("--stress-iters must be at least 1")
+        sys.exit(0 if stress_test(args.stress_iters) else 1)
     if args.feasibility:
         print_feasibility()
         return
@@ -11842,6 +14845,9 @@ def main():
     if args.glove:
         print_glove_fabrication()
         return
+    if args.fabrication:
+        print_fabrication()
+        return
     if args.lifetime:
         print_lifetime()
         return
@@ -11856,6 +14862,15 @@ def main():
         export_obj_all(hilt_parts, engine_parts, showcase_parts, buffer_parts)
         export_hilt_class_objs()
         return
+    if args.export_blueprint:
+        export_blueprint_svg()
+        export_blaster_blueprint_svg()
+        export_glove_blueprint_svg()
+        return
+    if args.regression:
+        sys.exit(0 if run_regression(check=False) else 1)
+    if args.regression_check:
+        sys.exit(0 if run_regression(check=True) else 1)
 
     if pygame is None:
         print("pygame is required for the interactive viewer. Install with:")
@@ -11866,9 +14881,11 @@ def main():
         if not 1 <= args.hilt_class <= len(HILT_CLASSES):
             print(f"--hilt-class must be 1..{len(HILT_CLASSES)}")
             sys.exit(1)
-        _hspec = HILT_CLASSES[args.hilt_class - 1]["spec"]
-        print(f"viewing class {args.hilt_class} '{HILT_CLASSES[args.hilt_class-1]['style']}' hilt "
-              f"(scale {_hspec.get('scale', 1.0)}x)")
+        _entry = HILT_CLASSES[args.hilt_class - 1]
+        _hspec = class_geometry_spec(_entry)
+        print(f"viewing class {args.hilt_class} '{_entry['style']}' hilt "
+              f"(visual scale {_hspec.get('scale', 1.0) if _hspec else 1.0}x; "
+              "ladder audit governs feasibility)")
     App(hilt_spec=_hspec).run()
 
 

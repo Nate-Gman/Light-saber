@@ -13,10 +13,10 @@ another blade is genuinely buildable** — as a current-carrying magnetic
 plasma-arc weapon — with every claim backed by computed physics. See
 [Engineering around the wall](#engineering-around-the-wall--a-real-lightsaber---engineer).
 
-![status](https://img.shields.io/badge/selftest-200%2F200%20passing-brightgreen)
+![status](https://img.shields.io/badge/selftest-216%20checks%20passing-brightgreen)
 ![physics](https://img.shields.io/badge/physics-cross--checked%20vs%20textbook-blue)
 ![models](https://img.shields.io/badge/hilt%20models-14%20(true%20scale)-blueviolet)
-![geometry](https://img.shields.io/badge/geometry-104k%20faces%20%2F%2083k%20verts-informational)
+![geometry](https://img.shields.io/badge/geometry-43k%20faces%20%2F%2034k%20verts%20(hilt)-informational)
 ![engineered](https://img.shields.io/badge/real%20saber-7%20PASS%20%2F%209%20(104%25%20solid)-orange)
 ![system](https://img.shields.io/badge/solve--every--barrier-2%20solved%20%2F%202%20frontier%20%2F%201%20partial%20%2F%201%20dropped-yellow)
 
@@ -53,15 +53,40 @@ plasma-arc weapon — with every claim backed by computed physics. See
   (1.19 kW vs ~0.51 W rejection) caps **continuous** fire at **43 % duty**
   (~65 s cooldown per magazine). Reported, not hidden. New modeled parts:
   `bl_insulation` + `bl_heatdir` cone shroud.
-- **~100× render performance.** The rasteriser is fully NumPy-vectorised
-  (projection, normals, shading, fog, depth keys in array ops) plus:
-  per-mesh **watertight-manifold backface culling** (51/51 hilt meshes qualify;
-  open sheets keep two-sided rendering — pixel-diff verified), whole-mesh and
-  offscreen rejection, cached prepared face arrays, a **frame cache** keyed on
-  every invalidating input, **fast drag-preview mode** (sub-pixel faces dropped
-  only while the camera moves; full quality returns on settle), and memoised
-  physics reports. The 44 098-face hilt went from ~390 ms/frame (~2.5 FPS) to
-  **~4 ms cached / ~115 ms full / ~76 ms during drags**.
+- **Baked-scene-graph renderer — camera drags 5→23 fps.** The rasteriser is a
+  fully NumPy-vectorised painter's pass over a **baked global scene graph**
+  (all static verts/faces concatenated once, ~2 vector ops per frame instead
+  of ~100 mesh-batches): projection, normals, shading, fog, depth keys,
+  watertight backface culling, offscreen and section cuts all run on flat
+  arrays; the camera transform is fused (`cam = V @ Rᵀ + T`) so **no
+  intermediate vertex arrays are allocated**. On top of that: a **half-res
+  interaction preview** with stride-3 face decimation and no seams while the
+  camera moves (full quality returns on settle), **cached UI text
+  rasterisation**, and a frame cache keyed on every invalidating input — so
+  *plain mousemove no longer redraws anything* (hover is re-tested against
+  cached screen discs in microseconds). The 42,638-face hilt: ~0 ms cached /
+  ~224 ms full settle / **~43 ms during camera drags**.
+- **Full fabrication + blueprint documentation (`--fabrication`,
+  `--export-blueprint`).** Every component now carries material spec,
+  dimensions, tolerances and assembly procedure, grouped by subsystem, with a
+  consolidated **BOM + procurement list** — buildable parts get real
+  procedures; the four genuinely impossible subsystems (MW open-air blade,
+  cryogenic oxidizer feed, handheld p-B11, rigid solid light) are explicitly
+  **spec-level-only with honesty tags**. `--export-blueprint` writes a
+  3-sheet SVG drawing set measured live from mesh geometry: hilt side
+  elevation + 4 cross-sections + dimension chains + live BOM + title block,
+  the blaster orthographic elevation, and the glove 4-ply layup.
+- **Golden metric regression (`--regression` / `--regression-check`).** A
+  1,662-metric snapshot flattens every report, both optimizers, all PHYS/DIMS
+  constants and geometry stats into a JSON baseline; `--regression-check`
+  diffs the live build against it and fails on drift — silent numeric changes
+  can't slip through the invariant checks.
+- **Fabrication + numerical hardening.** The stress suite now covers the
+  fabrication/BOM reports, the blueprint SVG exports (valid-XML checks), the
+  regression snapshot, optimizer wiring, and ~11 fuzz-found numerical edge
+  cases (Planck underflow, T⁴ overflow limits, cavity-R domain checks, zero
+  group index, inverse-√ pulse scaling) — all verified to their correct
+  mathematical limits instead of raising.
 - **Scale-fidelity audit & fixes.** `_parts_z_bounds()` measures true model
   extents; labels now report the measured span (440 mm incl. heat cone, not the
   390 mm body). Scaled classes append each part's **true measured envelope** to
@@ -80,7 +105,7 @@ plasma-arc weapon — with every claim backed by computed physics. See
   loop, per-part wear budgets, and the limiting service item are modelled and
   asserted; the gauntlet has its own independent fabrication report
   (`--glove`: 4 plies at mill spec, cut allowance + trim).
-- **200/200 selftest checks pass** (was 145) — covering all 14 models, every
+- **216 selftest checks pass** — covering all 14 models, every
   physics report, the durability chain, the requirement audit (17/17 clauses),
   render sanity, and the full UI interaction sweep.
 
@@ -101,7 +126,7 @@ self-contained pure-Python software rasteriser (numpy + pygame).
 | Command | What it does |
 |---|---|
 | `python3 LS.py` | Interactive 3D viewer (default) |
-| `python3 LS.py --selftest` | Headless build + physics + render sanity (**200 checks**) |
+| `python3 LS.py --selftest` | Headless build + physics + render sanity (**216 checks**) |
 | `python3 LS.py --feasibility` | Full honest physics/feasibility report to the console |
 | `python3 LS.py --audit` | **Clause-by-clause traceability: every element of the brief → the function that computes it → its value (17/17 met)** |
 | `python3 LS.py --buffer` | **The exact shape of the buffering photonic crystal: buffer → decelerate → stop → bind → piston, with every stage derived** |
@@ -112,9 +137,12 @@ self-contained pure-Python software rasteriser (numpy + pygame).
 | `python3 LS.py --hilt` | The hybrid-hilt engineering report: mass budget, insulation stacks, bending check, heat-director cone |
 | `python3 LS.py --lifetime` | **Fuel regeneration + service-life report: SOEC regen loop, per-part wear budgets, limiting item** |
 | `python3 LS.py --glove` | **Independent thermal-glove model: materials, formula, fabrication process, ratings** |
+| `python3 LS.py --fabrication` | **Full fabrication report: every component's material spec, dimensions, tolerances, assembly procedure + consolidated BOM — buildable parts get real procedures, frontier parts get honesty tags** |
 | `python3 LS.py --hilt-classes` | The 13-class weight ladder: every class's mass, mode (MINI/FULL), burn time, verdicts |
 | `python3 LS.py --hilt-class N` | Launch the viewer with class N (1–13) pre-loaded instead of the flagship |
 | `python3 LS.py --export-obj` | Write `hilt.obj`, `engine.obj`, `microcavity_showcase.obj`, `glove.obj`, `phc_buffer_showcase.obj` to `./export/` |
+| `python3 LS.py --export-blueprint` | **Write the 3-sheet SVG blueprint set** (`hilt_blueprint.svg` elevation + 4 cross-sections + live BOM, `blaster_blueprint.svg` orthographic, `glove_blueprint.svg` ply layup) |
+| `python3 LS.py --regression` / `--regression-check` | Write / diff the golden metric snapshot (**1,662 metrics** — every report + PHYS/DIMS constants + geometry stats); check exits 1 on drift |
 | `python3 LS.py --report` | Legacy matplotlib charts (aspirational solid-beam physics) |
 
 The exported `.obj` files are standard Wavefront geometry at true SI scale
@@ -543,7 +571,7 @@ breakdown.
 
 The build is validated four ways:
 
-1. **`--selftest`** — **200 checks** covering: geometry build of every model
+1. **`--selftest`** — **216 checks** covering: geometry build of every model
    (all 14 hilts, engine, buffer, binding, cut bench, microcavity, blaster,
    blade), every physics report finite, conservation laws, the *honest*
    inequalities (diamond is uncuttable, the bound-photon fluid is >10⁹× softer
@@ -562,14 +590,21 @@ The build is validated four ways:
    Deborah number) reproduces the textbook value to zero relative error.
 3. **OBJ export** — produces valid, watertight, correctly-scaled Wavefront
    geometry usable in real CAD / 3D-printing tools, including per-class files.
-4. **Interaction & edge-case sweeps** — headless event tests exercise orbit /
+4. **Golden regression** — `--regression` writes a 1,662-metric snapshot of every
+   report + constant + geometry stat to `export/regression_baseline.json`;
+   `--regression-check` diffs the live build against it and exits non-zero on
+   any drift — silent numeric changes can't slip through.
+5. **Interaction & edge-case sweeps** — headless event tests exercise orbit /
    pan / zoom / explode / section / overlays / blaster fire / engine ignite /
    live cut / model cycling / resize storms (48×48 up to 3000×2000), and the
    malformed-CLI paths (`--cut abc`, `--cut -5`, `--hilt-class 99`) — all
    verified clean.
 
 ```bash
-python3 LS.py --selftest      # -> "SELFTEST PASSED" (200/200)
+python3 LS.py --selftest         # -> "SELFTEST PASSED"
+python3 LS.py --stress           # -> invariant sweep (25k+ checks/1k samples)
+python3 LS.py --regression       # write the golden snapshot
+python3 LS.py --regression-check # -> "REGRESSION PASS" vs baseline
 ```
 
 ---
@@ -577,13 +612,14 @@ python3 LS.py --selftest      # -> "SELFTEST PASSED" (200/200)
 ## Requirements
 
 - Python 3.9+
-- `numpy`, `scipy`, `pygame` (interactive viewer); `matplotlib` only for
+- `numpy`, `pygame` (interactive viewer); `scipy` is *optional* (sparse-solve
+  acceleration for the glove thermal transient); `matplotlib` only for
   the legacy `--report` charts.
 
 ## Files
 
 ```
-LS.py               the entire program (single file, ~11 900 lines)
+LS.py               the entire program (single file, ~14 800 lines)
 Insulatrix.py       insulation material database (aerogels, MLI, ceramics) —
                     source of the hilt/blaster thermal stacks
 CeramicCement.py    ceramic/cement material database — hilt shell candidates
@@ -592,7 +628,9 @@ hilt_hybrid_sim.py  the weight-class hybridisation sweep: ~29 k builds swept
                     for the lightest feasible hilt (--ladder solves the 13 classes)
 Projectgoal.md      the original design brief this twin is built from
 Projectgoal2.md     the p-B11 photon-blaster brief ("PEWDIEPIE") + solve-every-barrier package
-export/             OBJ output (hilt, engine, microcavity, glove, buffer, classes/)
+export/             OBJ + SVG blueprint output (hilt, engine, microcavity, glove,
+                    buffer, classes/, hilt_blueprint.svg, blaster_blueprint.svg,
+                    glove_blueprint.svg, regression_baseline.json)
 README.md           this file
 overview.md         architecture + full physics breakdown
 ```
